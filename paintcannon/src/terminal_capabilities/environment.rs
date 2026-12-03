@@ -7,6 +7,26 @@ use super::{
 };
 use std::collections::HashMap;
 
+pub(crate) fn in_tmux_session() -> bool {
+    std::env::var_os("TMUX").is_some_and(|value| !value.as_encoded_bytes().trim_ascii().is_empty())
+}
+
+pub(crate) fn is_tmux_terminal() -> bool {
+    // Match termprofile's tmux signals, including TERM-only sessions over SSH.
+    in_tmux_session()
+        || ["TERM", "TERM_PROGRAM"]
+            .iter()
+            .any(|key| std::env::var(key).is_ok_and(|value| is_tmux_name(&value)))
+}
+
+fn is_tmux_name(value: &str) -> bool {
+    value
+        .trim_ascii()
+        .split(['-', '.'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("tmux"))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ClientPlatform {
     #[default]
@@ -56,7 +76,7 @@ impl Environment {
             clients: None,
             platform: ClientPlatform::local(),
         };
-        if !environment.get("TMUX").is_empty() {
+        if in_tmux_session() {
             environment.clients = Some(tmux::client_capabilities(environment.get("TMUX_PANE")));
         }
         environment

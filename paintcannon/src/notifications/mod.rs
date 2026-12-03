@@ -5,7 +5,7 @@ pub(crate) mod query;
 
 use crate::event_notification::EventNotification;
 use crate::native_event::{NativeEvent, NativeEventQueue};
-use crate::terminal_capabilities::{Capabilities, Detection};
+use crate::terminal_capabilities::{environment::in_tmux_session, Capabilities, Detection};
 use crossbeam_channel::{bounded, select_biased, Sender};
 use napi::{Env, Result, Task};
 use napi_derive::napi;
@@ -80,7 +80,7 @@ fn choose_backend(
 fn backend(detection: &Detection) -> Option<Backend> {
     let caps = detection.environment().capabilities();
     let tty = io::stdout().is_terminal();
-    if tty && std::env::var_os("TMUX").is_some() {
+    if tty && in_tmux_session() {
         crate::terminal::allow_tmux_passthrough();
     }
     choose_backend(
@@ -187,7 +187,7 @@ impl Notifications {
         let published = reports.clone();
         let (sender, commands) = bounded(64);
         let (stop, stopping) = bounded(0);
-        let tmux = std::env::var_os("TMUX").is_some();
+        let tmux = in_tmux_session();
         let namespace = format!(
             "pc-{}-{}",
             std::process::id(),

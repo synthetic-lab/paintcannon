@@ -263,20 +263,20 @@ impl InputReader {
         sender
     }
 
-    pub(crate) fn poll_notification_queries(&mut self, captured: bool) {
+    pub(crate) fn poll_notification_queries(&mut self, captured: bool, tmux: bool) {
         if let Some(queries) = &mut self.parser.notification_queries {
             if queries.has_work() {
                 queries.poll(
                     captured && io::stdout().is_terminal(),
                     &mut io::stdout().lock(),
-                    std::env::var_os("TMUX").is_some(),
+                    tmux,
                     Instant::now(),
                 );
             }
         }
     }
 
-    pub(crate) fn poll_glyph_queries(&mut self, captured: bool) {
+    pub(crate) fn poll_glyph_queries(&mut self, captured: bool, tmux: bool) {
         if let Some(queries) = &mut self.parser.glyph_queries {
             if !queries.has_work() {
                 return;
@@ -284,7 +284,7 @@ impl InputReader {
             queries.poll(
                 captured && io::stdout().is_terminal(),
                 &mut io::stdout().lock(),
-                std::env::var_os("TMUX").is_some(),
+                tmux,
                 Instant::now(),
             );
         }
