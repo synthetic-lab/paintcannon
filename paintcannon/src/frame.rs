@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use taffy::Point;
 use termprofile::TermProfile;
 
+use crate::rounded_border::{CellPixels, KittyImages, RoundedBorder, Tile};
 use crate::style::{Background, BorderStyle, DivStyle};
 use crate::terminal::{write_synchronized_output_begin, write_synchronized_output_end};
 use crate::text::GraphemeSuffix;
@@ -48,6 +49,9 @@ pub(crate) struct Frame {
     grapheme_suffixes: HashMap<usize, String>,
     pub(crate) hyperlinks: HashMap<taffy::NodeId, std::sync::Arc<str>>,
     capture_hidden_selection_units: bool,
+    corner_tiles: HashMap<usize, Tile>,
+    pub(crate) graphics_cell: Option<CellPixels>,
+    pub(crate) default_foreground: Background,
     pub(crate) powerline_extended: bool,
     pub(crate) legacy_symbols: bool,
 }
@@ -175,6 +179,9 @@ impl Frame {
             grapheme_suffixes: HashMap::new(),
             hyperlinks: HashMap::new(),
             capture_hidden_selection_units,
+            corner_tiles: HashMap::new(),
+            graphics_cell: None,
+            default_foreground: Background::White,
             powerline_extended: false,
             legacy_symbols: false,
         }
@@ -240,6 +247,28 @@ impl Frame {
                 default_foreground,
                 default_background,
             );
+            let under = self.corner_tiles.get(&index);
+            let over = layer.corner_tiles.get(&index);
+            if opacity > 0.0 && under != over {
+                let surface = |cell: Cell| {
+                    let (fg, bg) = visual_colors(cell, default_foreground, default_background);
+                    if foreground_glyph_fills_cell(cell.character) {
+                        fg
+                    } else {
+                        bg
+                    }
+                };
+                if let Some(tile) = Tile::composite(
+                    under,
+                    over,
+                    surface(self.cells[index]),
+                    surface(layer.cells[index]),
+                    opacity,
+                ) {
+                    self.corner_tiles.insert(index, tile);
+                    self.painted[index] = true;
+                }
+            }
             self.cells[index] = cell;
             if source_replaces_glyph {
                 if let Some(suffix) = layer.grapheme_suffixes.get(&index) {
@@ -275,15 +304,43 @@ impl Frame {
         self.fill_rect_internal(rect, background, selection_background, clip, None);
     }
 
-    pub(crate) fn fill_box_background(
-        &mut self,
+    pub(crate) fn resolve_borders(
+        &self,
         rect: ClipRect,
         style: &DivStyle,
+        radius_columns: usize,
+    ) -> ResolvedBorders {
+        let rounded = self
+            .graphics_cell
+            .and_then(|cell| RoundedBorder::new(cell, rect, style, radius_columns));
+        let resolve = |side| match side {
+            BorderStyle::RoundedBestEffort if self.graphics_cell.is_some() => SQUARE_GLYPHS,
+            _ => border_glyphs(side, self.powerline_extended, self.legacy_symbols),
+        };
+        ResolvedBorders {
+            rect,
+            rounded,
+            top: (style.border_top.height() > 0.0).then(|| resolve(style.border_top)),
+            right: (style.border_right.width() > 0.0).then(|| resolve(style.border_right)),
+            bottom: (style.border_bottom.height() > 0.0).then(|| resolve(style.border_bottom)),
+            left: (style.border_left.width() > 0.0).then(|| resolve(style.border_left)),
+        }
+    }
+
+    pub(crate) fn fill_box_background(
+        &mut self,
+        borders: &ResolvedBorders,
         background: Background,
         selection_background: Option<Background>,
         clip: ClipBounds,
     ) {
-        self.fill_rect_internal(rect, background, selection_background, clip, Some(style));
+        self.fill_rect_internal(
+            borders.rect,
+            background,
+            selection_background,
+            clip,
+            Some(borders),
+        );
     }
 
     fn fill_rect_internal(
@@ -292,7 +349,7 @@ impl Frame {
         background: Background,
         selection_background: Option<Background>,
         clip: ClipBounds,
-        box_style: Option<&DivStyle>,
+        borders: Option<&ResolvedBorders>,
     ) {
         if background == Background::Default && selection_background.is_none() {
             return;
@@ -301,18 +358,17 @@ impl Frame {
         let Some(bounds) = self.visible_rect(rect, clip) else {
             return;
         };
-        let borders = box_style
-            .map(|style| ResolvedBorders::new(style, self.powerline_extended, self.legacy_symbols));
 
         for row in bounds.top as usize..bounds.bottom as usize {
             let start = row * self.width;
             for col in bounds.left as usize..bounds.right as usize {
-                if borders.as_ref().is_some_and(|borders| {
-                    borders.preserves_background_at(rect, col as i32, row as i32)
-                }) {
+                if borders
+                    .is_some_and(|borders| borders.preserves_background_at(col as i32, row as i32))
+                {
                     continue;
                 }
                 let index = start + col;
+                self.corner_tiles.remove(&index);
                 self.grapheme_suffixes.remove(&index);
                 self.cells[index] = Cell {
                     background,
@@ -392,6 +448,7 @@ impl Frame {
         }
 
         let index = self.cell_index(x, y).expect("cell visibility checked");
+        self.corner_tiles.remove(&index);
         if let Some(suffix) = glyph.suffix.filter(|suffix| !suffix.is_empty()) {
             self.grapheme_suffixes.insert(index, suffix.to_owned());
         } else {
@@ -425,6 +482,7 @@ impl Frame {
                 continue;
             }
 
+            self.corner_tiles.remove(&continuation_index);
             self.grapheme_suffixes.remove(&continuation_index);
             self.cells[continuation_index].character = ' ';
             self.cells[continuation_index].foreground = style.foreground;
@@ -462,6 +520,7 @@ impl Frame {
             return;
         }
 
+        self.corner_tiles.remove(&index);
         self.grapheme_suffixes.remove(&index);
         self.cells[index].character = character;
         self.cells[index].foreground = style.foreground;
@@ -485,45 +544,50 @@ impl Frame {
 
     pub(crate) fn stroke_border(
         &mut self,
-        rect: ClipRect,
-        style: &DivStyle,
+        borders: &ResolvedBorders,
         border_color: Background,
         selection_background: Option<Background>,
         clip: ClipBounds,
     ) {
-        if !has_border(style) || rect.left >= rect.right || rect.top >= rect.bottom {
+        let rect = borders.rect;
+        let Some(visible) = self.visible_rect(rect, clip) else {
             return;
-        }
-
-        let borders = ResolvedBorders::new(style, self.powerline_extended, self.legacy_symbols);
+        };
         let left = rect.left;
         let right = rect.right - 1;
         let top = rect.top;
         let bottom = rect.bottom - 1;
 
-        if borders.top.is_some() {
-            for x in left..=right {
-                self.write_border_cell(
-                    x,
-                    top,
-                    borders.character_at(x == left, x == right, true, false),
-                    border_color,
-                    selection_background,
-                    clip,
-                );
+        let draw_bottom = borders.bottom.is_some()
+            && (bottom != top || (borders.rounded.is_some() && borders.top.is_none()));
+        for (y, enabled, at_top) in [
+            (top, borders.top.is_some(), true),
+            (bottom, draw_bottom, false),
+        ] {
+            if !enabled || y < visible.top || y >= visible.bottom {
+                continue;
             }
-        }
-
-        if borders.bottom.is_some() && bottom != top {
-            for x in left..=right {
-                self.write_border_cell(
-                    x,
-                    bottom,
-                    borders.character_at(x == left, x == right, false, true),
-                    border_color,
-                    selection_background,
-                    clip,
-                );
+            for x in visible.left..visible.right {
+                if let Some(curve) = borders
+                    .rounded
+                    .as_ref()
+                    .and_then(|rounded| rounded.tile(x, y))
+                {
+                    let index = y as usize * self.width + x as usize;
+                    let fill = resolve_rgb(border_color, self.default_foreground, (255, 255, 255));
+                    let tile = curve.paint(fill, self.corner_tiles.get(&index));
+                    self.corner_tiles.insert(index, tile);
+                    self.painted[index] = true;
+                } else {
+                    self.write_border_cell(
+                        x,
+                        y,
+                        borders.character_at(x == left, x == right, at_top, !at_top),
+                        border_color,
+                        selection_background,
+                        clip,
+                    );
+                }
             }
         }
 
@@ -728,6 +792,7 @@ impl Frame {
         previous: Option<&Frame>,
         color_profile: TermProfile,
         synchronized: bool,
+        images: &mut KittyImages,
     ) -> io::Result<()> {
         if synchronized {
             write_synchronized_output_begin(out)?;
@@ -779,6 +844,16 @@ impl Frame {
             Ok(())
         })();
 
+        let result = result.and_then(|()| {
+            let previous =
+                previous.filter(|frame| frame.width == self.width && frame.height == self.height);
+            images.update(
+                out,
+                self.width,
+                &self.corner_tiles,
+                previous.map(|frame| &frame.corner_tiles),
+            )
+        });
         let link_result = if result.is_err() && !self.hyperlinks.is_empty() {
             write!(out, "\x1b]8;;\x1b\\")
         } else {
@@ -964,6 +1039,7 @@ impl Frame {
             return;
         }
 
+        self.corner_tiles.remove(&index);
         self.grapheme_suffixes.remove(&index);
         self.cells[index].background = visual_background(self.cells[index]);
         self.cells[index].reversed = false;
@@ -1194,14 +1270,9 @@ fn min_option(a: Option<i32>, b: Option<i32>) -> Option<i32> {
     }
 }
 
-fn has_border(style: &DivStyle) -> bool {
-    style.border_top.height() > 0.0
-        || style.border_right != BorderStyle::None
-        || style.border_bottom.height() > 0.0
-        || style.border_left != BorderStyle::None
-}
-
-struct ResolvedBorders {
+pub(crate) struct ResolvedBorders {
+    rect: ClipRect,
+    rounded: Option<RoundedBorder>,
     top: Option<BorderGlyphs>,
     right: Option<BorderGlyphs>,
     bottom: Option<BorderGlyphs>,
@@ -1209,17 +1280,15 @@ struct ResolvedBorders {
 }
 
 impl ResolvedBorders {
-    fn new(style: &DivStyle, powerline_extended: bool, legacy_symbols: bool) -> Self {
-        let resolve = |side| border_glyphs(side, powerline_extended, legacy_symbols);
-        Self {
-            top: (style.border_top.height() > 0.0).then(|| resolve(style.border_top)),
-            right: (style.border_right.width() > 0.0).then(|| resolve(style.border_right)),
-            bottom: (style.border_bottom.height() > 0.0).then(|| resolve(style.border_bottom)),
-            left: (style.border_left.width() > 0.0).then(|| resolve(style.border_left)),
+    fn preserves_background_at(&self, x: i32, y: i32) -> bool {
+        if self
+            .rounded
+            .as_ref()
+            .is_some_and(|border| border.tile(x, y).is_some())
+        {
+            return true;
         }
-    }
-
-    fn preserves_background_at(&self, rect: ClipRect, x: i32, y: i32) -> bool {
+        let rect = self.rect;
         let left = rect.left;
         let right = rect.right - 1;
         let top = rect.top;
@@ -1373,6 +1442,11 @@ fn border_glyphs(
     legacy_symbols: bool,
 ) -> BorderGlyphs {
     match style {
+        BorderStyle::RoundedBestEffort => border_glyphs(
+            BorderStyle::ChunkyBestEffort,
+            powerline_extended,
+            legacy_symbols,
+        ),
         BorderStyle::None | BorderStyle::Solid => BorderGlyphs {
             horizontal: '─',
             left: '│',
@@ -1773,8 +1847,7 @@ mod tests {
         let style = solid_border_style();
 
         frame.stroke_border(
-            ClipRect::new(0, 0, 4, 3),
-            &style,
+            &frame.resolve_borders(ClipRect::new(0, 0, 4, 3), &style, 2),
             Background::White,
             None,
             ClipBounds::unbounded(),
@@ -1812,8 +1885,9 @@ mod tests {
             ..Default::default()
         };
         let rect = ClipRect::new(0, 0, 5, 1);
-        frame.fill_box_background(rect, &style, Background::Green, None, clip);
-        frame.stroke_border(rect, &style, Background::Green, None, clip);
+        let borders = frame.resolve_borders(rect, &style, 2);
+        frame.fill_box_background(&borders, Background::Green, None, clip);
+        frame.stroke_border(&borders, Background::Green, None, clip);
         let cap = frame.cell(0, 0).unwrap();
         assert_eq!(cap.character, '\u{e0b6}');
         assert_eq!(cap.foreground, Background::Green);
@@ -1827,8 +1901,7 @@ mod tests {
         let style = solid_border_style();
 
         frame.stroke_border(
-            ClipRect::new(0, 0, 80, 4),
-            &style,
+            &frame.resolve_borders(ClipRect::new(0, 0, 80, 4), &style, 2),
             Background::White,
             None,
             ClipBounds::unbounded(),
@@ -1853,8 +1926,9 @@ mod tests {
         let rect = ClipRect::new(0, 0, 4, 3);
         let clip = ClipBounds::unbounded();
         frame.fill_rect(rect, Background::Blue, None, clip);
-        frame.fill_box_background(rect, &style, Background::Red, None, clip);
-        frame.stroke_border(rect, &style, Background::Green, None, clip);
+        let borders = frame.resolve_borders(rect, &style, 2);
+        frame.fill_box_background(&borders, Background::Red, None, clip);
+        frame.stroke_border(&borders, Background::Green, None, clip);
         for (x, y) in [(0, 0), (3, 0), (0, 2), (3, 2)] {
             assert_eq!(frame.cell(x, y).unwrap().character, '█');
             assert_eq!(frame.cell(x, y).unwrap().background, Background::Red);
@@ -1880,15 +1954,13 @@ mod tests {
             ClipBounds::unbounded(),
         );
         frame.fill_box_background(
-            ClipRect::new(0, 0, 4, 3),
-            &style,
+            &frame.resolve_borders(ClipRect::new(0, 0, 4, 3), &style, 2),
             Background::Red,
             None,
             ClipBounds::unbounded(),
         );
         frame.stroke_border(
-            ClipRect::new(0, 0, 4, 3),
-            &style,
+            &frame.resolve_borders(ClipRect::new(0, 0, 4, 3), &style, 2),
             Background::Blue,
             None,
             ClipBounds::unbounded(),
@@ -1929,8 +2001,9 @@ mod tests {
             let rect = ClipRect::new(0, 0, 4, 3);
             let clip = ClipBounds::unbounded();
             frame.fill_rect(rect, Background::Blue, None, clip);
-            frame.fill_box_background(rect, &style, Background::Red, None, clip);
-            frame.stroke_border(rect, &style, Background::Green, None, clip);
+            let borders = frame.resolve_borders(rect, &style, 2);
+            frame.fill_box_background(&borders, Background::Red, None, clip);
+            frame.stroke_border(&borders, Background::Green, None, clip);
             for ((x, y), expected) in [(0, 0), (3, 0), (0, 2), (3, 2)].into_iter().zip(corners) {
                 let cell = frame.cell(x, y).unwrap();
                 assert_eq!(cell.character, expected);
@@ -1955,12 +2028,19 @@ mod tests {
                 BorderStyle::Chunky,
                 BorderStyle::ChunkyRounded,
                 BorderStyle::ChunkyBestEffort,
+                BorderStyle::RoundedBestEffort,
                 BorderStyle::Pill,
             ] {
                 let expected = match border {
                     BorderStyle::ChunkyRounded if legacy => ['🭁', '🭌', '🭒', '🭝'],
-                    BorderStyle::ChunkyBestEffort if legacy => ['🭁', '🭌', '🭒', '🭝'],
-                    BorderStyle::Chunky | BorderStyle::ChunkyBestEffort if powerline => {
+                    BorderStyle::ChunkyBestEffort | BorderStyle::RoundedBestEffort if legacy => {
+                        ['🭁', '🭌', '🭒', '🭝']
+                    }
+                    BorderStyle::Chunky
+                    | BorderStyle::ChunkyBestEffort
+                    | BorderStyle::RoundedBestEffort
+                        if powerline =>
+                    {
                         ['\u{e0ba}', '\u{e0b8}', '\u{e0be}', '\u{e0bc}']
                     }
                     BorderStyle::Pill if powerline => {
@@ -1989,8 +2069,9 @@ mod tests {
                         ClipBounds::unbounded(),
                     );
                     let rect = ClipRect::new(1, 1, 4, 3);
-                    frame.fill_box_background(rect, &style, Background::Red, None, clip);
-                    frame.stroke_border(rect, &style, Background::Green, None, clip);
+                    let borders = frame.resolve_borders(rect, &style, 2);
+                    frame.fill_box_background(&borders, Background::Red, None, clip);
+                    frame.stroke_border(&borders, Background::Green, None, clip);
                     for ((x, y), character) in
                         [(1, 1), (4, 1), (1, 3), (4, 3)].into_iter().zip(expected)
                     {
@@ -2015,6 +2096,72 @@ mod tests {
     }
 
     #[test]
+    fn open_top_graphics_border_reveals_the_backdrop_and_restores_covered_corners() {
+        let mut frame = Frame::new(6, 3, false);
+        frame.graphics_cell = Some(CellPixels {
+            width: 8,
+            height: 16,
+        });
+        let rect = ClipRect::new(0, 0, 6, 3);
+        let clip = ClipBounds::unbounded();
+        let style = DivStyle {
+            border_left: BorderStyle::RoundedBestEffort,
+            border_bottom: BorderStyle::RoundedBestEffort,
+            border_right: BorderStyle::RoundedBestEffort,
+            ..Default::default()
+        };
+        let borders = frame.resolve_borders(rect, &style, 2);
+        frame.fill_rect(rect, Background::Blue, None, clip);
+        frame.write_border_cell(0, 2, '█', Background::Yellow, None, clip);
+        frame.fill_box_background(&borders, Background::Red, None, clip);
+        frame.stroke_border(&borders, Background::Green, None, clip);
+
+        assert_eq!(frame.cell(0, 0).unwrap().foreground, Background::Green);
+        assert_eq!(frame.cell(0, 2).unwrap().foreground, Background::Yellow);
+        assert_eq!(frame.cell(1, 2).unwrap().background, Background::Blue);
+        let mut images = KittyImages::new();
+        let mut bytes = Vec::new();
+        frame
+            .write_diff_to(&mut bytes, None, TermProfile::TrueColor, false, &mut images)
+            .unwrap();
+        let uploads = String::from_utf8(bytes).unwrap();
+        assert_eq!(uploads.matches("a=T,").count(), 4);
+        for col in [1, 2, 5, 6] {
+            assert!(uploads.contains(&format!("\x1b[3;{col}H\x1b_Ga=T,")));
+        }
+
+        let mut covered = frame.clone();
+        covered.fill_rect(ClipRect::new(0, 2, 1, 1), Background::White, None, clip);
+        let mut bytes = Vec::new();
+        covered
+            .write_diff_to(
+                &mut bytes,
+                Some(&frame),
+                TermProfile::TrueColor,
+                false,
+                &mut images,
+            )
+            .unwrap();
+        let changes = String::from_utf8(bytes).unwrap();
+        assert_eq!(changes.matches("a=d,d=I,").count(), 1);
+        assert!(!changes.contains("a=T,"));
+
+        let mut bytes = Vec::new();
+        frame
+            .write_diff_to(
+                &mut bytes,
+                Some(&covered),
+                TermProfile::TrueColor,
+                false,
+                &mut images,
+            )
+            .unwrap();
+        let changes = String::from_utf8(bytes).unwrap();
+        assert_eq!(changes.matches("a=T,").count(), 1);
+        assert!(changes.contains("\x1b[3;1H\x1b_Ga=T,"));
+    }
+
+    #[test]
     fn narrow_borders_preserve_corner_and_pill_precedence() {
         for (border, width, rows) in [
             (BorderStyle::Pill, 1, &["\u{e0b6}"][..]),
@@ -2035,8 +2182,9 @@ mod tests {
                 let rect = ClipRect::new(0, 0, width as i32, rows.len() as i32);
                 let clip = ClipBounds::unbounded();
                 frame.fill_rect(rect, Background::Blue, None, clip);
-                frame.fill_box_background(rect, &style, Background::Red, None, clip);
-                frame.stroke_border(rect, &style, Background::Green, None, clip);
+                let borders = frame.resolve_borders(rect, &style, 2);
+                frame.fill_box_background(&borders, Background::Red, None, clip);
+                frame.stroke_border(&borders, Background::Green, None, clip);
                 for (y, row) in rows.iter().enumerate() {
                     for (x, character) in row.chars().enumerate() {
                         let cell = frame.cell(x, y).unwrap();
@@ -2070,8 +2218,9 @@ mod tests {
             let rect = ClipRect::new(0, 0, 4, 3);
             let clip = ClipBounds::unbounded();
             frame.fill_rect(rect, Background::Blue, None, clip);
-            frame.fill_box_background(rect, &style, Background::Red, None, clip);
-            frame.stroke_border(rect, &style, Background::Green, None, clip);
+            let borders = frame.resolve_borders(rect, &style, 2);
+            frame.fill_box_background(&borders, Background::Red, None, clip);
+            frame.stroke_border(&borders, Background::Green, None, clip);
             let expected = if supported {
                 ["🭁███", "\u{e0b6}   ", "╚═══"]
             } else {
@@ -2117,8 +2266,9 @@ mod tests {
         let rect = ClipRect::new(0, 0, 4, 3);
         let clip = ClipBounds::unbounded();
         frame.fill_rect(rect, Background::Blue, None, clip);
-        frame.fill_box_background(rect, &style, Background::Red, None, clip);
-        frame.stroke_border(rect, &style, Background::Green, None, clip);
+        let borders = frame.resolve_borders(rect, &style, 2);
+        frame.fill_box_background(&borders, Background::Red, None, clip);
+        frame.stroke_border(&borders, Background::Green, None, clip);
         for ((x, y), expected) in [(0, 0), (3, 0), (0, 2), (3, 2)]
             .into_iter()
             .zip(['\u{e0ba}', '\u{e0b8}', '\u{e0be}', '\u{e0bc}'])
@@ -2145,8 +2295,9 @@ mod tests {
         let rect = ClipRect::new(0, 0, 4, 3);
         let clip = ClipBounds::unbounded();
         frame.fill_rect(rect, Background::Blue, None, clip);
-        frame.fill_box_background(rect, &style, Background::Red, None, clip);
-        frame.stroke_border(rect, &style, Background::Green, None, clip);
+        let borders = frame.resolve_borders(rect, &style, 2);
+        frame.fill_box_background(&borders, Background::Red, None, clip);
+        frame.stroke_border(&borders, Background::Green, None, clip);
         for (y, row) in ["████", "█  █", "████"].iter().enumerate() {
             for (x, character) in row.chars().enumerate() {
                 let cell = frame.cell(x, y).unwrap();
@@ -2165,8 +2316,7 @@ mod tests {
             ..DivStyle::default()
         };
         frame.stroke_border(
-            ClipRect::new(0, 0, 4, 3),
-            &style,
+            &frame.resolve_borders(ClipRect::new(0, 0, 4, 3), &style, 2),
             Background::Green,
             None,
             ClipBounds::unbounded(),
@@ -2524,8 +2674,14 @@ mod tests {
         );
 
         let mut bytes = Vec::new();
-        next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-            .unwrap();
+        next.write_diff_to(
+            &mut bytes,
+            Some(&previous),
+            TermProfile::NoColor,
+            false,
+            &mut KittyImages::new(),
+        )
+        .unwrap();
         let output = String::from_utf8(bytes).unwrap();
 
         assert!(output.contains("\x1b[2;3Hx"));
@@ -2563,8 +2719,14 @@ mod tests {
         );
 
         let mut bytes = Vec::new();
-        next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-            .unwrap();
+        next.write_diff_to(
+            &mut bytes,
+            Some(&previous),
+            TermProfile::NoColor,
+            false,
+            &mut KittyImages::new(),
+        )
+        .unwrap();
         let output = String::from_utf8(bytes).unwrap();
 
         assert!(output.contains("e\u{308}"));
@@ -2621,8 +2783,14 @@ mod tests {
                 None,
             );
             let mut bytes = Vec::new();
-            next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-                .unwrap();
+            next.write_diff_to(
+                &mut bytes,
+                Some(&previous),
+                TermProfile::NoColor,
+                false,
+                &mut KittyImages::new(),
+            )
+            .unwrap();
             let output = String::from_utf8(bytes).unwrap();
 
             assert!(
@@ -2663,8 +2831,14 @@ mod tests {
             selection_point(next.selection_units.len()),
         );
         let mut bytes = Vec::new();
-        next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-            .unwrap();
+        next.write_diff_to(
+            &mut bytes,
+            Some(&previous),
+            TermProfile::NoColor,
+            false,
+            &mut KittyImages::new(),
+        )
+        .unwrap();
 
         let output = String::from_utf8(bytes).unwrap();
         assert!(output.contains("\x1b[1;3Hy"), "{output:?}");
@@ -2732,8 +2906,14 @@ mod tests {
         );
 
         let mut bytes = Vec::new();
-        next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-            .unwrap();
+        next.write_diff_to(
+            &mut bytes,
+            Some(&previous),
+            TermProfile::NoColor,
+            false,
+            &mut KittyImages::new(),
+        )
+        .unwrap();
         let output = String::from_utf8(bytes).unwrap();
 
         assert!(output.contains("\x1b[1;1H\x1b[9mx"));
@@ -2753,8 +2933,14 @@ mod tests {
 
         for synchronized in [false, true] {
             let mut bytes = Vec::new();
-            next.write_diff_to(&mut bytes, None, TermProfile::NoColor, synchronized)
-                .unwrap();
+            next.write_diff_to(
+                &mut bytes,
+                None,
+                TermProfile::NoColor,
+                synchronized,
+                &mut KittyImages::new(),
+            )
+            .unwrap();
             let output = String::from_utf8(bytes).unwrap();
 
             assert!(output.contains("\x1b[?7l"));
@@ -2794,8 +2980,14 @@ mod tests {
         let next = Frame::new(5, 2, false);
 
         let mut bytes = Vec::new();
-        next.write_diff_to(&mut bytes, Some(&previous), TermProfile::NoColor, false)
-            .unwrap();
+        next.write_diff_to(
+            &mut bytes,
+            Some(&previous),
+            TermProfile::NoColor,
+            false,
+            &mut KittyImages::new(),
+        )
+        .unwrap();
         let output = String::from_utf8(bytes).unwrap();
 
         assert!(output.contains("\x1b[2J"));

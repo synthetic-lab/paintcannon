@@ -217,12 +217,13 @@ impl PaintCannon {
         let event_notifier = Arc::new(EventNotifier::new(on_events_available)?);
         let engine_event_notifier: Arc<dyn EventNotification> = event_notifier.clone();
         let events = Arc::new(NativeEventQueue::default());
+        let stdout_is_terminal = io::stdout().is_terminal();
         let loop_options = EngineLoopOptions {
             width: size.cols as usize,
             height: size.rows as usize,
             fps,
             color_profile,
-            synchronized: io::stdout().is_terminal(),
+            synchronized: stdout_is_terminal,
             terminal_foreground,
             terminal_background,
             event_queue: Arc::clone(&events),
@@ -238,6 +239,8 @@ impl PaintCannon {
                 capture_mouse: capture_mouse.unwrap_or(false),
                 capture_ctrl_c: capture_ctrl_c.unwrap_or(false),
                 initial_terminal_size: (size.cols, size.rows),
+                truecolor_output: color_profile == termprofile::TermProfile::TrueColor
+                    && stdout_is_terminal,
             },
             Some(tx.clone()),
             Arc::clone(&events),

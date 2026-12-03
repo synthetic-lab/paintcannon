@@ -43,6 +43,14 @@ const ESCAPE_DELAY: Duration = Duration::from_millis(25);
 const MAX_SEQUENCE: usize = 4096;
 const PASTE_END: &[u8] = b"\x1b[201~";
 
+#[derive(Default, PartialEq, Eq)]
+enum GraphicsSupport {
+    #[default]
+    Unconfirmed,
+    QueryPending,
+    Supported,
+}
+
 #[derive(Default)]
 struct Parser {
     sequence: Vec<u8>,
@@ -56,6 +64,7 @@ struct Parser {
     escape_since: Option<Instant>,
     events: VecDeque<Event>,
     kitty: Option<bool>,
+    graphics: GraphicsSupport,
     device_attributes_received: bool,
 }
 
@@ -93,6 +102,15 @@ impl Parser {
                         self.control_bytes.pop();
                     }
                     if kind == b'_' {
+                        if self.graphics == GraphicsSupport::QueryPending {
+                            if let Some(status) = self.control_bytes.strip_prefix(b"Gi=31;") {
+                                self.graphics = if status == b"OK" {
+                                    GraphicsSupport::Supported
+                                } else {
+                                    GraphicsSupport::Unconfirmed
+                                };
+                            }
+                        }
                         if let Some(queries) = &mut self.glyph_queries {
                             queries.reply(&self.control_bytes);
                         }
@@ -310,6 +328,19 @@ impl InputReader {
             resized,
             resize_signal,
         })
+    }
+
+    // An OK reply to a direct RGBA transmission query confirms Kitty image support.
+    // https://sw.kovidgoyal.net/kitty/graphics-protocol/#querying-support-and-available-transmission-mediums
+    pub(crate) fn query_graphics(&mut self, out: &mut impl Write) -> io::Result<()> {
+        out.write_all(b"\x1b_Ga=q,i=31,s=1,v=1,f=32;AAAAAA==\x1b\\")?;
+        out.flush()?;
+        self.parser.graphics = GraphicsSupport::QueryPending;
+        Ok(())
+    }
+
+    pub(crate) fn supports_graphics(&self) -> bool {
+        self.parser.graphics == GraphicsSupport::Supported
     }
 
     pub(crate) fn negotiate_keyboard(&mut self, out: &mut impl Write) -> io::Result<bool> {

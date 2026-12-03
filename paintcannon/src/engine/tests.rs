@@ -2641,6 +2641,7 @@ fn hyperlinks_switch_between_metadata_and_wrapped_fallback_with_nested_spans() {
             Some(&linked),
             termprofile::TermProfile::NoColor,
             false,
+            &mut KittyImages::new(),
         )
         .unwrap();
     let output = String::from_utf8(bytes).unwrap();

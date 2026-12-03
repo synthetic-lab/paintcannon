@@ -381,6 +381,10 @@ fn apply_command_inner(
             };
             let _ = response.send(result);
         }
+        EngineCommand::SetGraphicsCell(cell) => {
+            engine.graphics_cell = cell;
+            engine.mark_paint_dirty();
+        }
         EngineCommand::SetRenderSize { width, height } => {
             if state.width != width || state.height != height {
                 state.width = width;
@@ -416,6 +420,7 @@ fn apply_command_inner(
         }
         EngineCommand::InvalidateFrame => engine.invalidate_frame(),
         EngineCommand::Shutdown { response } => {
+            let _ = engine.kitty_images.clear(&mut io::stdout().lock());
             if let Some(response) = response {
                 let _ = response.send(());
             }

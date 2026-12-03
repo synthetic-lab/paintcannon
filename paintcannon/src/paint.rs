@@ -46,6 +46,7 @@ pub(crate) struct PaintOptions<'a> {
     pub(crate) terminal_focused: bool,
     pub(crate) powerline_extended: bool,
     pub(crate) legacy_symbols: bool,
+    pub(crate) graphics_cell: Option<crate::rounded_border::CellPixels>,
 }
 
 impl PaintOutput {
@@ -91,6 +92,7 @@ pub(crate) fn paint_arena(
             terminal_focused: true,
             powerline_extended: false,
             legacy_symbols: true,
+            graphics_cell: None,
         },
     )
 }
@@ -107,6 +109,8 @@ pub(crate) fn paint_arena_with_options(
         frame: Frame::new(width, height, capture_hidden_selection_units),
         hit_regions: Vec::new(),
     };
+    output.frame.graphics_cell = options.graphics_cell;
+    output.frame.default_foreground = options.default_foreground;
     output.frame.hyperlinks = arena.hyperlinks();
     output.frame.powerline_extended = options.powerline_extended;
     output.frame.legacy_symbols = options.legacy_symbols;
@@ -258,10 +262,10 @@ impl<'a, 'out> Painter<'a, 'out> {
         }
         let content = content_box_rect(bounds, layout);
         let scrollport = scrollport_rect(bounds, layout);
+        let borders = self.output.frame.resolve_borders(bounds, style, 2);
         if visible {
             self.output.frame.fill_box_background(
-                bounds,
-                style,
+                &borders,
                 painted_background,
                 selection_background,
                 state.clip,
@@ -323,8 +327,7 @@ impl<'a, 'out> Painter<'a, 'out> {
             let border_color =
                 self.paint_color(id, TransitionProperty::BorderColor, style.border_color);
             self.output.frame.stroke_border(
-                bounds,
-                style,
+                &borders,
                 border_color,
                 selection_background,
                 state.clip,
@@ -606,9 +609,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         let child_clip = child_clip_for(style.overflow_x, style.overflow_y, content, state.clip);
 
         push_hit_region(&mut self.output.hit_regions, id, bounds, state.clip);
+        let borders = self.output.frame.resolve_borders(bounds, style, 2);
         self.output.frame.fill_box_background(
-            bounds,
-            style,
+            &borders,
             background,
             selection_background,
             state.clip,
@@ -627,13 +630,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         );
         let border_color =
             self.paint_color(id, TransitionProperty::BorderColor, style.border_color);
-        self.output.frame.stroke_border(
-            bounds,
-            style,
-            border_color,
-            selection_background,
-            state.clip,
-        );
+        self.output
+            .frame
+            .stroke_border(&borders, border_color, selection_background, state.clip);
     }
 
     fn paint_input_node(
@@ -664,9 +663,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         let content = content_box_rect(bounds, layout);
 
         push_hit_region(&mut self.output.hit_regions, id, bounds, state.clip);
+        let borders = self.output.frame.resolve_borders(bounds, style, 1);
         self.output.frame.fill_box_background(
-            bounds,
-            style,
+            &borders,
             background,
             selection_background,
             state.clip,
@@ -690,13 +689,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         );
         let border_color =
             self.paint_color(id, TransitionProperty::BorderColor, style.border_color);
-        self.output.frame.stroke_border(
-            bounds,
-            style,
-            border_color,
-            selection_background,
-            state.clip,
-        );
+        self.output
+            .frame
+            .stroke_border(&borders, border_color, selection_background, state.clip);
     }
 
     fn paint_textarea_node(
@@ -728,9 +723,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         let (_, scroll_top) = self.arena.scroll_offset(id);
 
         push_hit_region(&mut self.output.hit_regions, id, bounds, state.clip);
+        let borders = self.output.frame.resolve_borders(bounds, style, 1);
         self.output.frame.fill_box_background(
-            bounds,
-            style,
+            &borders,
             background,
             selection_background,
             state.clip,
@@ -755,13 +750,9 @@ impl<'a, 'out> Painter<'a, 'out> {
         );
         let border_color =
             self.paint_color(id, TransitionProperty::BorderColor, style.border_color);
-        self.output.frame.stroke_border(
-            bounds,
-            style,
-            border_color,
-            selection_background,
-            state.clip,
-        );
+        self.output
+            .frame
+            .stroke_border(&borders, border_color, selection_background, state.clip);
     }
 
     fn paint_text(&mut self, id: NodeId, text: &str, x: i32, y: i32, state: PaintState) {
@@ -3384,6 +3375,7 @@ mod tests {
                 terminal_focused: true,
                 powerline_extended: false,
                 legacy_symbols: false,
+                graphics_cell: None,
             },
             capture_hidden_selection_units: false,
             output: &mut output,
@@ -4534,6 +4526,7 @@ mod tests {
                 terminal_focused: false,
                 powerline_extended: false,
                 legacy_symbols: false,
+                graphics_cell: None,
             },
         );
 
@@ -4815,6 +4808,7 @@ mod tests {
                 terminal_focused: false,
                 powerline_extended: false,
                 legacy_symbols: false,
+                graphics_cell: None,
             },
         );
 
