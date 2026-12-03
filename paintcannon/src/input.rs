@@ -34,6 +34,7 @@ use crate::selection::{SelectionAction, SelectionMouseEvent, SelectionMouseEvent
 use crate::terminal::{
     reset_pointer_shape, reset_terminal, try_query_terminal_size, try_query_tmux_pane_active,
 };
+use crate::terminal_capabilities::environment::in_tmux_session;
 
 const DEFAULT_SYNTHETIC_KEYUP_MS: u32 = 180;
 const TERMINAL_SIZE_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -135,11 +136,11 @@ impl TerminalInput {
         let stop = Arc::new(AtomicBool::new(false));
         let synthetic_keyup_delay_ms = Arc::new(Mutex::new(synthetic_keyup_delay_ms));
         let terminal_captured = Arc::new(Mutex::new(true));
-        let clipboard_tmux = std::env::var_os("TMUX").is_some();
-        if clipboard_tmux {
+        let tmux = in_tmux_session();
+        if tmux {
             let _ = crate::terminal::allow_tmux_passthrough();
         }
-        let clipboard_mode = Arc::new(Mutex::new(crate::clipboard::PasteMode::new(clipboard_tmux)));
+        let clipboard_mode = Arc::new(Mutex::new(crate::clipboard::PasteMode::new(tmux)));
         let thread_event_queue = event_queue;
         let thread_focused = Arc::clone(&focused);
         let thread_interrupted_by_ctrl_c = Arc::clone(&interrupted_by_ctrl_c);
@@ -155,7 +156,7 @@ impl TerminalInput {
         let thread_clipboard_mode = Arc::clone(&clipboard_mode);
         let thread_terminal_captured = Arc::clone(&terminal_captured);
         let thread = thread::spawn(move || {
-            let mut clipboard_pastes = crate::clipboard::Pastes::new(clipboard_tmux);
+            let mut clipboard_pastes = crate::clipboard::Pastes::new(tmux);
             let mut pressed_keys: HashMap<String, PressedKey> = HashMap::new();
             let mut mouse_down: Option<MouseDown> = None;
             let mut awaiting_initial_focus_report = true;
@@ -168,8 +169,8 @@ impl TerminalInput {
                 {
                     let captured_guard = thread_terminal_captured.lock().ok();
                     let captured = captured_guard.as_deref().copied().unwrap_or(false);
-                    reader.poll_glyph_queries(captured);
-                    reader.poll_notification_queries(captured);
+                    reader.poll_glyph_queries(captured, tmux);
+                    reader.poll_notification_queries(captured, tmux);
                     let mut clipboard_enabled = false;
                     if captured {
                         if let Ok(mut mode) = thread_clipboard_mode.lock() {

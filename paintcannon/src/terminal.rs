@@ -14,10 +14,11 @@ use std::os::fd::AsRawFd;
 
 use napi_derive::napi;
 use terminal_colorsaurus::{color_palette, Color, QueryOptions};
-use termprofile::{DetectorSettings, EnvVarSource, TermProfile, TermVars};
+use termprofile::{DetectorSettings, TermProfile, TermVars};
 
 use crate::style::Background;
 use crate::subprocess::command_output_with_timeout;
+use crate::terminal_capabilities::environment::{in_tmux_session, is_tmux_terminal};
 
 #[napi(object)]
 #[derive(Clone, Copy)]
@@ -56,7 +57,7 @@ pub(crate) fn copy_text_to_clipboard(text: &str) -> bool {
 
     let payload = base64_encode(text.as_bytes());
     let mut out = io::stdout().lock();
-    let written = if inside_tmux() {
+    let written = if in_tmux_session() {
         write_tmux_passthrough(&mut out, format!("\x1b]52;c;{payload}\x07").as_bytes()).is_ok()
     } else {
         write!(out, "\x1b]52;c;{payload}\x07").is_ok()
@@ -136,7 +137,7 @@ pub(crate) fn write_synchronized_output_begin(out: &mut impl Write) -> io::Resul
         return Ok(());
     }
 
-    if inside_tmux() {
+    if in_tmux_session() {
         return Ok(());
     }
 
@@ -148,7 +149,7 @@ pub(crate) fn write_synchronized_output_end(out: &mut impl Write) -> io::Result<
         return Ok(());
     }
 
-    if inside_tmux() {
+    if in_tmux_session() {
         return Ok(());
     }
 
@@ -168,7 +169,7 @@ pub(crate) fn write_pointer_shape(out: &mut impl Write, shape: Option<&str>) -> 
     }
 
     let shape = shape.unwrap_or("");
-    if inside_tmux() {
+    if in_tmux_session() {
         write_tmux_pointer_shape(out, shape)
     } else {
         let sequence = format!("\x1b]22;{shape}\x1b\\");
@@ -200,7 +201,7 @@ pub(crate) fn encode_tmux_passthrough(out: &mut impl Write, sequence: &[u8]) -> 
 pub(crate) fn allow_tmux_passthrough() -> bool {
     static ALLOWED: OnceLock<bool> = OnceLock::new();
     *ALLOWED.get_or_init(|| {
-        if !inside_tmux() {
+        if !in_tmux_session() {
             return false;
         }
 
@@ -232,7 +233,7 @@ pub(crate) fn query_terminal_profile() -> TermProfile {
         &io::stdout(),
         DetectorSettings::default().enable_tmux_info(false),
     );
-    if is_tmux_environment(&termprofile::Env) {
+    if is_tmux_terminal() {
         let mut command = Command::new("tmux");
         command.arg("info");
         if let Ok(Some(output)) = command_output_with_timeout(command, Duration::from_millis(300)) {
@@ -240,22 +241,6 @@ pub(crate) fn query_terminal_profile() -> TermProfile {
         }
     }
     TermProfile::detect_with_vars(vars)
-}
-
-fn is_tmux_environment(source: &impl EnvVarSource) -> bool {
-    // Match termprofile's tmux signals, including TERM-only sessions over SSH.
-    source
-        .var("TMUX")
-        .is_some_and(|value| !value.trim_ascii().is_empty())
-        || ["TERM", "TERM_PROGRAM"].iter().any(|name| {
-            source.var(name).is_some_and(|value| {
-                value.trim_ascii().to_lowercase().split(['-', '.']).next() == Some("tmux")
-            })
-        })
-}
-
-fn inside_tmux() -> bool {
-    env::var_os("TMUX").is_some()
 }
 
 pub(crate) fn try_query_tmux_pane_active() -> Option<bool> {
@@ -359,28 +344,10 @@ fn query_terminal_size_from<T>(_stream: T) -> Option<TerminalSize> {
 mod tests {
     use super::{
         copy_text_to_clipboard, encode_tmux_passthrough, is_local_apple_terminal,
-        is_tmux_environment, parse_tmux_pane_active, terminal_color_to_background,
-        write_terminal_reset, Background, Color,
+        parse_tmux_pane_active, terminal_color_to_background, write_terminal_reset, Background,
+        Color,
     };
     use std::ffi::OsStr;
-
-    #[test]
-    fn is_tmux_environment_matches_termprofile_environment_signals() {
-        for (name, value, expected) in [
-            ("TMUX", "/tmp/tmux-1000/default,123,0", true),
-            ("TMUX", "  ", false),
-            ("TERM", "tmux-256color", true),
-            ("TERM", " TMUX.3 ", true),
-            ("TERM_PROGRAM", "tmux", true),
-            ("TERM", "xterm-256color", false),
-            ("TERM", "screen-256color", false),
-            ("TERM_PROGRAM", "not-tmux", false),
-            ("TERM_PROGRAM", "tmuxish", false),
-        ] {
-            let source = std::collections::HashMap::from([(name, value)]);
-            assert_eq!(is_tmux_environment(&source), expected, "{name}={value}");
-        }
-    }
 
     #[test]
     fn terminal_colors_are_scaled_to_eight_bit_rgb() {
