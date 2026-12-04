@@ -15,6 +15,7 @@ use crate::layout::{
 };
 use crate::paint::{paint_arena_with_options, HitRegion, PaintOptions};
 use crate::paintcannon_layer::PaintCannonLayer;
+use crate::rounded_border::{CellPixels, KittyImages};
 use crate::selection::{
     SelectionAction, SelectionMouseEvent, SelectionMouseEventType, SelectionState,
 };
@@ -468,6 +469,7 @@ pub(crate) enum EngineCommand {
     FlushFrame {
         response: StdSender<io::Result<()>>,
     },
+    SetGraphicsCell(Option<CellPixels>),
     SetRenderSize {
         width: usize,
         height: usize,
@@ -530,6 +532,8 @@ pub(crate) struct PaintEngine {
     children: HashMap<DomId, Vec<DomId>>,
     dirtiness: Dirtiness,
     last_layout_size: Option<(usize, usize)>,
+    kitty_images: KittyImages,
+    graphics_cell: Option<CellPixels>,
     previous_frame: Option<Frame>,
     current_frame: Option<Frame>,
     hit_regions: Vec<HitRegion>,
@@ -569,6 +573,8 @@ impl PaintEngine {
             children: HashMap::new(),
             dirtiness: Dirtiness::Clean,
             last_layout_size: None,
+            kitty_images: KittyImages::new(),
+            graphics_cell: None,
             previous_frame: None,
             current_frame: None,
             hit_regions: Vec::new(),
@@ -1421,23 +1427,30 @@ impl PaintEngine {
     ) -> io::Result<()> {
         let total_start = Instant::now();
         let Some(frame) = self.render_frame_at(width, height, now) else {
-            return Ok(());
+            return self.kitty_images.clear(out);
         };
         let diff_start = Instant::now();
-        frame.write_diff_to(
+        if let Err(error) = frame.write_diff_to(
             out,
             self.previous_frame.as_ref(),
             color_profile,
             synchronized,
-        )?;
+            &mut self.kitty_images,
+        ) {
+            self.invalidate_frame();
+            return Err(error);
+        }
         profile_log(
             "frame_write_diff",
             diff_start.elapsed(),
             &[("has_previous", self.previous_frame.is_some().to_string())],
         );
-        self.previous_frame = Some(frame);
         let flush_start = Instant::now();
-        out.flush()?;
+        if let Err(error) = out.flush() {
+            self.invalidate_frame();
+            return Err(error);
+        }
+        self.previous_frame = Some(frame);
         profile_log("stdout_flush", flush_start.elapsed(), &[]);
         profile_log(
             "frame_flush_total",
@@ -1606,6 +1619,7 @@ impl PaintEngine {
             terminal_focused: self.terminal_focused,
             powerline_extended: self.powerline_extended,
             legacy_symbols: self.legacy_symbols,
+            graphics_cell: self.graphics_cell,
         };
         let mut output = paint_arena_with_options(
             &self.arena,

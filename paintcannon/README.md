@@ -43,6 +43,7 @@ PaintCannon also exposes terminal-specific border styles:
 - `chunky-rounded`
 - `chunky`
 - `chunky-best-effort`
+- `rounded-best-effort`
 - `pill`
 - `ascii`
 
@@ -554,6 +555,13 @@ opt-in, requires Python 3, and cleans up its clients/server on exit.
 (U+1FB41, U+1FB4C, U+1FB52, U+1FB5D) when supported. Both fall back to filled
 square corners and retain filled edges. Detection changes only repaint;
 it does not change layout. `npm run demo:borders` shows both styles.
+
+`rounded-best-effort` draws filled, antialiased quarter circles when a direct
+truecolor terminal confirms Kitty graphics support and reports cell pixel
+dimensions. Text controls use a one-column radius, and other boxes use up to two
+columns. A corner curves only where two rounded sides meet. For example, setting
+`borderTop: "none"` gives a frame a flush top and rounded bottom corners.
+The style uses the same layout and glyph fallback as `chunky-best-effort`.
 
 `chunky-best-effort` chooses rounded legacy corners first, Powerline Extended
 triangles second, and filled square corners last. It uses the same one-cell

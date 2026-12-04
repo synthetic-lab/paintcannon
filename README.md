@@ -43,6 +43,7 @@ pixel-based borders can't be rendered in terminals:
 - `chunky-rounded`
 - `chunky`
 - `chunky-best-effort` (attempts chunky-rounded, and chunky as a fallback)
+- `rounded-best-effort` (filled quarter-circle corners with Kitty graphics and a `chunky-best-effort` fallback)
 - `pill` (left/right caps only, with Nerd Font rounding and square fallbacks)
 - `ascii`
 

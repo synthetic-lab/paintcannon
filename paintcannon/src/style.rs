@@ -287,6 +287,7 @@ pub(crate) enum BorderStyle {
     ChunkyRounded,
     Chunky,
     ChunkyBestEffort,
+    RoundedBestEffort,
     Pill,
     Ascii,
 }
@@ -1036,6 +1037,7 @@ pub(crate) fn parse_border_style(value: &str) -> Result<BorderStyle> {
         "rounded" => Ok(BorderStyle::Rounded),
         "chunky-rounded" => Ok(BorderStyle::ChunkyRounded),
         "chunky" => Ok(BorderStyle::Chunky),
+        "rounded-best-effort" => Ok(BorderStyle::RoundedBestEffort),
         "chunky-best-effort" => Ok(BorderStyle::ChunkyBestEffort),
         "pill" => Ok(BorderStyle::Pill),
         "ascii" => Ok(BorderStyle::Ascii),

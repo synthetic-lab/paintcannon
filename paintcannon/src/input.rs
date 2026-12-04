@@ -34,7 +34,7 @@ use crate::selection::{SelectionAction, SelectionMouseEvent, SelectionMouseEvent
 use crate::terminal::{
     reset_pointer_shape, reset_terminal, try_query_terminal_size, try_query_tmux_pane_active,
 };
-use crate::terminal_capabilities::environment::in_tmux_session;
+use crate::terminal_capabilities::environment::{in_tmux_session, is_tmux_terminal, Environment};
 
 const DEFAULT_SYNTHETIC_KEYUP_MS: u32 = 180;
 const TERMINAL_SIZE_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -66,6 +66,7 @@ pub(crate) struct TerminalInputOptions {
     pub(crate) alternate_screen: bool,
     pub(crate) capture_mouse: bool,
     pub(crate) capture_ctrl_c: bool,
+    pub(crate) truecolor_output: bool,
     pub(crate) initial_terminal_size: (u32, u32),
 }
 
@@ -84,6 +85,7 @@ impl TerminalInput {
             capture_mouse,
             capture_ctrl_c,
             initial_terminal_size,
+            truecolor_output,
         } = options;
         let mut reader = InputReader::open().ok()?;
         let glyph_queries = reader.enable_glyph_queries();
@@ -109,6 +111,9 @@ impl TerminalInput {
             set_bool(&bracketed_paste_enabled, true);
         }
 
+        if truecolor_output && !is_tmux_terminal() && Environment::current().can_probe() {
+            let _ = reader.query_graphics(&mut io::stdout().lock());
+        }
         let kitty_keyboard_enabled = !force_compat_mode
             && reader
                 .negotiate_keyboard(&mut io::stdout())
@@ -160,6 +165,7 @@ impl TerminalInput {
             let mut pressed_keys: HashMap<String, PressedKey> = HashMap::new();
             let mut mouse_down: Option<MouseDown> = None;
             let mut awaiting_initial_focus_report = true;
+            let mut graphics_cell = None;
             let mut observed_terminal_size = Some(initial_terminal_size);
             let mut next_terminal_size_poll = Instant::now() + TERMINAL_SIZE_POLL_INTERVAL;
             let mut tmux_focus_check_pending = false;
@@ -327,6 +333,15 @@ impl TerminalInput {
                 let now = Instant::now();
                 if now >= next_terminal_size_poll {
                     let resized = try_query_terminal_size().is_some_and(|size| {
+                        if reader.supports_graphics() {
+                            let cell = crate::rounded_border::CellPixels::from_terminal(size);
+                            if graphics_cell != cell {
+                                graphics_cell = cell;
+                                if let Some(tx) = &thread_renderer_tx {
+                                    let _ = tx.send(EngineCommand::SetGraphicsCell(cell));
+                                }
+                            }
+                        }
                         observe_terminal_size(
                             &mut observed_terminal_size,
                             &thread_event_queue,

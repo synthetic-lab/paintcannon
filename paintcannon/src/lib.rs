@@ -16,6 +16,7 @@ mod line_break;
 mod native_event;
 mod paint;
 mod paintcannon_layer;
+mod rounded_border;
 mod selection;
 mod style;
 mod subprocess;
