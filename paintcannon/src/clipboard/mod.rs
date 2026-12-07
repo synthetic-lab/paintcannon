@@ -3,6 +3,7 @@
 pub(crate) mod protocol;
 mod support;
 mod tmux;
+pub(crate) mod write;
 
 pub(crate) use support::{RichPasteSupport, Support};
 

@@ -2,16 +2,16 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{never, select, Receiver};
 use termprofile::TermProfile;
 
 use super::{
     profile_log, scrollbar_suppresses_selection, EngineCommand, PaintEngine, SelectionAction,
 };
+use crate::clipboard::write::{ClipboardWriter, CopyOutcome, CopyRequest};
 use crate::event_notification::EventNotification;
 use crate::native_event::{NativeEvent, NativeEventQueue};
 use crate::style::Background;
-use crate::terminal::copy_text_to_clipboard;
 use crate::terminal_capabilities::HyperlinkCapability;
 
 pub(crate) struct EngineLoopOptions {
@@ -33,6 +33,8 @@ pub(super) struct EngineLoopState {
     next_frame: Instant,
     color_profile: TermProfile,
     synchronized: bool,
+    clipboard: Option<ClipboardWriter>,
+    selection_id: u64,
     event_queue: Arc<NativeEventQueue>,
     event_notifier: Arc<dyn EventNotification>,
 }
@@ -47,6 +49,8 @@ impl EngineLoopState {
             next_frame: Instant::now() + frame_interval,
             color_profile: options.color_profile,
             synchronized: options.synchronized,
+            clipboard: None,
+            selection_id: 0,
             event_queue: Arc::clone(&options.event_queue),
             event_notifier: Arc::clone(&options.event_notifier),
         }
@@ -56,6 +60,41 @@ impl EngineLoopState {
         self.frame_interval = frame_interval(fps);
         self.next_frame = Instant::now() + self.frame_interval;
     }
+
+    fn submit_copy(&mut self, engine: &mut PaintEngine, text: String) {
+        if !crate::terminal::stdout_is_terminal() {
+            return;
+        }
+        let request = CopyRequest {
+            selection: self.selection_id,
+            text,
+        };
+        if self.clipboard.is_none() {
+            self.clipboard = ClipboardWriter::start().ok();
+        }
+        let request = match &self.clipboard {
+            Some(writer) => match writer.submit(request) {
+                Ok(()) => return,
+                Err(request) => request,
+            },
+            None => request,
+        };
+        self.complete_copy(
+            engine,
+            request,
+            CopyOutcome::Failed("Clipboard worker unavailable"),
+        );
+    }
+
+    fn complete_copy(&self, engine: &mut PaintEngine, request: CopyRequest, outcome: CopyOutcome) {
+        if outcome == CopyOutcome::Confirmed && request.selection == self.selection_id {
+            engine.selection = super::SelectionState::Empty;
+            engine.mark_paint_dirty();
+        }
+        self.event_queue
+            .push(NativeEvent::clipboard_write(request.text, outcome));
+        self.event_notifier.notify();
+    }
 }
 
 pub(crate) fn engine_loop(rx: Receiver<EngineCommand>, options: EngineLoopOptions) {
@@ -64,19 +103,32 @@ pub(crate) fn engine_loop(rx: Receiver<EngineCommand>, options: EngineLoopOption
     engine.terminal_foreground = options.terminal_foreground;
     engine.terminal_background = options.terminal_background;
     let mut state = EngineLoopState::new(&options);
+    let no_copies = never();
 
     loop {
         let now = Instant::now();
         if now < state.next_frame {
-            match rx.recv_timeout(state.next_frame - now) {
-                Ok(command) => {
+            let copies = state
+                .clipboard
+                .as_ref()
+                .map_or(&no_copies, |writer| &writer.completed);
+            select! {
+                recv(rx) -> command => {
+                    let Ok(command) = command else { break };
                     if !apply_command(&mut engine, &mut state, command) {
                         break;
                     }
                     continue;
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                recv(copies) -> completion => {
+                    if let Ok((request, outcome)) = completion {
+                        state.complete_copy(&mut engine, request, outcome);
+                    } else if let Some(writer) = state.clipboard.take() {
+                        writer.shutdown();
+                    }
+                    continue;
+                }
+                default(state.next_frame - now) => {}
             }
         }
 
@@ -100,6 +152,9 @@ pub(crate) fn engine_loop(rx: Receiver<EngineCommand>, options: EngineLoopOption
         publish_engine_events(&mut engine, &state);
         state.next_frame =
             next_frame_deadline(state.next_frame, state.frame_interval, Instant::now());
+    }
+    if let Some(writer) = state.clipboard {
+        writer.shutdown();
     }
 }
 
@@ -335,26 +390,20 @@ fn apply_command_inner(
         EngineCommand::HitTestScrollbar { x, y, response } => {
             let _ = response.send(engine.scrollbar_hit_at(x, y));
         }
-        EngineCommand::HandleSelection { event, response } => {
+        EngineCommand::HandleSelection(event) => {
             if scrollbar_suppresses_selection(engine, event) {
-                let _ = response.send(SelectionAction::None);
                 return true;
             }
-            let action = engine.handle_selection_event(event);
-            if let SelectionAction::CopyToClipboard(text) = &action {
-                let success = copy_text_to_clipboard(text);
-                state
-                    .event_queue
-                    .push(NativeEvent::clipboard_write(text.clone(), success));
-                state.event_notifier.notify();
+            if event.event_type == super::SelectionMouseEventType::Down {
+                state.selection_id += 1;
             }
-            if matches!(
-                &action,
-                SelectionAction::Redraw | SelectionAction::CopyToClipboard(_)
-            ) {
+            let action = engine.handle_selection_event(event);
+            if action != SelectionAction::None {
                 engine.mark_paint_dirty();
             }
-            let _ = response.send(action);
+            if let SelectionAction::CopyToClipboard(text) = action {
+                state.submit_copy(engine, text);
+            }
         }
         EngineCommand::HandlePointerMove { x, y } => {
             engine.handle_pointer_move(x, y);
@@ -513,6 +562,76 @@ mod tests {
             terminal_background: Background::Black,
             event_queue: Arc::new(NativeEventQueue::default()),
             event_notifier: Arc::new(NoopEventNotification),
+        }
+    }
+
+    #[test]
+    fn clipboard_completion_only_clears_the_confirmed_selection() {
+        use crate::selection::{SelectionMouseEvent, SelectionMouseEventType::*};
+
+        for (outcome, select_again, expected_highlight) in [
+            (CopyOutcome::Confirmed, false, ""),
+            (CopyOutcome::Unconfirmed, false, "ell"),
+            (CopyOutcome::Failed("helper failed"), false, "ell"),
+            (CopyOutcome::Confirmed, true, "he"),
+        ] {
+            let mut state = EngineLoopState::new(&test_loop_options());
+            let mut engine = PaintEngine::new();
+            let root = engine.create_element(block_style(
+                CssDimension::Length(5.0),
+                CssDimension::Length(1.0),
+            ));
+            let text = engine.create_text("hello");
+            engine.append_child(root, text);
+            engine.set_root(root);
+            engine.render_frame(5, 1).unwrap();
+            let mouse = |event_type, x| SelectionMouseEvent {
+                event_type,
+                x,
+                y: 0,
+                button: 0,
+            };
+            let mut select = |engine: &mut PaintEngine, start, end| {
+                apply_command(
+                    engine,
+                    &mut state,
+                    EngineCommand::HandleSelection(mouse(Down, start)),
+                );
+                engine.handle_selection_event(mouse(Drag, end));
+                let SelectionAction::CopyToClipboard(text) =
+                    engine.handle_selection_event(mouse(Up, end))
+                else {
+                    panic!("expected selected text");
+                };
+                CopyRequest {
+                    selection: state.selection_id,
+                    text,
+                }
+            };
+            let first = select(&mut engine, 1, 3);
+            if select_again {
+                select(&mut engine, 0, 1);
+            }
+            let expected_success = outcome == CopyOutcome::Confirmed;
+            state.complete_copy(&mut engine, first, outcome);
+            let writes: Vec<_> = state
+                .event_queue
+                .drain()
+                .into_iter()
+                .filter_map(|event| {
+                    event
+                        .clipboard_write
+                        .map(|write| (write.text, write.success))
+                })
+                .collect();
+            assert_eq!(writes, [("ell".to_owned(), expected_success)]);
+            let frame = engine.render_frame(5, 1).unwrap();
+            let highlighted: String = (0..5)
+                .filter_map(|x| frame.cell(x, 0))
+                .filter(|cell| cell.reversed)
+                .map(|cell| cell.character)
+                .collect();
+            assert_eq!(highlighted, expected_highlight);
         }
     }
 

@@ -29,7 +29,7 @@ function main(): void {
   }
 
   addLine("Copy wrapped text", "#93c5fd");
-  addLine("Drag across any sample, release to copy, then paste into this demo.", "#e5e7eb");
+  addLine("Drag across a sample. If it copies, paste it back into this demo.", "#e5e7eb");
   addLine("r: plain text   c: blockquote   t: textarea", "#94a3b8");
   addLine("p: paragraph   b: real line breaks   u: unbroken text   k: code", "#94a3b8");
   addLine("n: narrow   w: wide   f: full width   q / Esc / Ctrl-C: quit", "#94a3b8");
@@ -90,7 +90,9 @@ function main(): void {
   );
 
   pc.addEventListener("clipboardWrite", event => {
-    copied.nodeValue = `${event.success ? "Last copy" : "Copy request failed"}: ${JSON.stringify(event.text)}`;
+    copied.nodeValue = event.success
+      ? `Last copy: ${JSON.stringify(event.text)}`
+      : (event.message ?? "Copy failed");
   });
   pc.addEventListener("paste", event => {
     event.preventDefault();

@@ -18,7 +18,7 @@ title.style.width = "100%";
 title.style.height = "3px";
 title.style.backgroundColor = "blue";
 title.appendChild(
-  pc.createTextNode("drag-select text with your mouse. release to copy. copy toast should appear."),
+  pc.createTextNode("Drag to select text. A successful copy clears the highlight."),
 );
 
 const body = pc.createElement("div");
@@ -32,8 +32,8 @@ body.style.backgroundColor = "black";
 const lines = [
   "the quick brown fox jumps over the lazy dog",
   "paintcannon renders text you can select and copy",
-  "release the mouse after dragging to fire a copy event",
-  "a toast appears below when the copy event is dispatched",
+  "when auto-copy is unavailable, the selected text stays highlighted",
+  "a toast below shows the result of each clipboard write",
 ];
 for (const line of lines) {
   const row = pc.createElement("div");
@@ -71,10 +71,10 @@ root.appendChild(toastHost);
 
 let toastTimer: NodeJS.Timeout | undefined;
 
-function showToast(text: string, success: boolean) {
+function showToast({ text, success, message }: ClipboardWriteEvent) {
   toastText.nodeValue = success
     ? `copied: ${text.length > 16 ? `${text.slice(0, 13)}...` : text}`
-    : "copy sent to terminal";
+    : (message ?? "Copy failed");
   toast.style.opacity = "1";
   toast.style.backgroundColor = success ? "green" : "yellow";
   clearTimeout(toastTimer);
@@ -83,9 +83,7 @@ function showToast(text: string, success: boolean) {
   }, 5000);
 }
 
-pc.addEventListener("clipboardWrite", (event: ClipboardWriteEvent) => {
-  showToast(event.text, event.success);
-});
+pc.addEventListener("clipboardWrite", showToast);
 
 pc.addEventListener("keydown", event => {
   if (event.key === "q" || event.key === "Escape" || (event.ctrlKey && event.code === "KeyC")) {

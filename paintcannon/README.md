@@ -262,11 +262,19 @@ by tmux; switching panes during an image transfer can interrupt the paste.
 Run `npm run demo:paste-images` from the workspace root to paste copied PNG images or drag PNG files into a live
 PaintCannon image renderer.
 
-When `captureMouse` is enabled, releasing a dragged text selection requests a clipboard copy and
-dispatches an app-level `clipboardWrite` event on the `PaintCannon` instance. The event does not
-bubble and cannot cancel the copy. Its `text` property contains the selected text, and `success`
-reports whether PaintCannon successfully handed the copy request to the local clipboard command or
-terminal output:
+### Copying selected text
+
+With `captureMouse` enabled, releasing a drag requests a copy of the selected text.
+
+A confirmed copy in a direct local session clears the highlight. Otherwise the selection stays
+highlighted until the next click or drag. Copy requests run in order while the app continues rendering.
+For a manual copy, use the terminal's own selection gesture.
+
+After a copy attempt, PaintCannon dispatches a non-bubbling `clipboardWrite` event containing the
+selected `text` and a `success` flag. A true flag confirms the local clipboard write.
+When delivery fails or remains unconfirmed, `message` explains the result.
+Applications using `paintcannon-react` can subscribe through the `paintCannon` property
+returned by `render()`.
 
 ```ts
 pc.addEventListener("clipboardWrite", event => {
@@ -275,11 +283,6 @@ pc.addEventListener("clipboardWrite", event => {
   }
 });
 ```
-
-For OSC 52 terminal copies, `success` confirms that the escape sequence was written and flushed;
-it cannot confirm that the terminal accepted the request or changed the system clipboard.
-Applications using `paintcannon-react` can subscribe through the `paintCannon` property returned by
-`render()`.
 
 ## Intersection Observer
 

@@ -1,4 +1,4 @@
-use crate::frame::{Frame, Selection, SelectionPoint};
+use crate::frame::{Frame, SelectedOffsets, Selection, SelectionPoint};
 
 const MIN_SELECTION_DRAG_DELTA_CELLS: u32 = 1;
 
@@ -26,15 +26,17 @@ pub(crate) enum SelectionAction {
 }
 
 #[derive(Default)]
-pub(crate) struct SelectionState {
-    selection: Option<ActiveSelection>,
+pub(crate) enum SelectionState {
+    #[default]
+    Empty,
+    Dragging(ActiveSelection),
+    Held(SelectedOffsets),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ActiveSelection {
+pub(crate) struct ActiveSelection {
     anchor: SelectionPoint,
     focus: SelectionPoint,
-    selecting: bool,
     moved: bool,
     origin_x: u32,
     origin_y: u32,
@@ -44,16 +46,25 @@ struct ActiveSelection {
 
 impl SelectionState {
     pub(crate) fn is_selecting(&self) -> bool {
-        self.selection.is_some_and(|selection| selection.selecting)
+        matches!(self, Self::Dragging(_))
     }
 
-    pub(crate) fn active_selection(&self) -> Option<Selection> {
-        self.selection
-            .filter(|selection| selection.moved)
-            .map(|selection| Selection {
-                anchor: selection.anchor,
-                focus: selection.focus,
-            })
+    pub(crate) fn apply(&self, frame: &mut Frame) {
+        match self {
+            Self::Held(offsets) => frame.apply_held_selection(offsets),
+            Self::Dragging(_) => frame.apply_selection(self.active_selection().as_ref()),
+            Self::Empty => {}
+        }
+    }
+
+    fn active_selection(&self) -> Option<Selection> {
+        let Self::Dragging(selection) = self else {
+            return None;
+        };
+        selection.moved.then_some(Selection {
+            anchor: selection.anchor,
+            focus: selection.focus,
+        })
     }
 
     pub(crate) fn handle_event(
@@ -66,14 +77,13 @@ impl SelectionState {
                 let Some(point) =
                     frame.and_then(|frame| frame.selection_point_for(event.x, event.y))
                 else {
-                    self.selection = None;
+                    *self = Self::Empty;
                     return SelectionAction::Redraw;
                 };
 
-                self.selection = Some(ActiveSelection {
+                *self = Self::Dragging(ActiveSelection {
                     anchor: point,
                     focus: point,
-                    selecting: true,
                     moved: false,
                     origin_x: event.x,
                     origin_y: event.y,
@@ -91,11 +101,7 @@ impl SelectionState {
                 else {
                     return SelectionAction::None;
                 };
-                let Some(selection) = self
-                    .selection
-                    .as_mut()
-                    .filter(|selection| selection.selecting)
-                else {
+                let Self::Dragging(selection) = self else {
                     return SelectionAction::None;
                 };
 
@@ -120,11 +126,7 @@ impl SelectionState {
                 }
             }
             SelectionMouseEventType::Scroll => {
-                let Some(selection) = self
-                    .selection
-                    .as_mut()
-                    .filter(|selection| selection.selecting)
-                else {
+                let Self::Dragging(selection) = self else {
                     return SelectionAction::None;
                 };
                 selection.last_x = event.x;
@@ -157,55 +159,43 @@ impl SelectionState {
                     return SelectionAction::None;
                 }
 
-                let point = frame.and_then(|frame| frame.selection_point_for(event.x, event.y));
-                let mut should_copy = false;
-                if let Some(selection) = self
-                    .selection
-                    .as_mut()
-                    .filter(|selection| selection.selecting)
+                let Self::Dragging(selection) = self else {
+                    return SelectionAction::Redraw;
+                };
+                if let Some(point) =
+                    frame.and_then(|frame| frame.selection_point_for(event.x, event.y))
                 {
-                    if let Some(point) = point {
-                        let reached_threshold = selection.moved
-                            || selection_drag_delta_reached(
-                                selection.origin_x,
-                                selection.origin_y,
-                                event.x,
-                                event.y,
-                            );
-                        if reached_threshold {
-                            selection.moved = selection.moved || selection.focus != point;
-                            selection.focus = point;
-                        }
+                    if selection.moved
+                        || selection_drag_delta_reached(
+                            selection.origin_x,
+                            selection.origin_y,
+                            event.x,
+                            event.y,
+                        )
+                    {
+                        selection.moved |= selection.focus != point;
+                        selection.focus = point;
                     }
-                    selection.last_x = event.x;
-                    selection.last_y = event.y;
-                    selection.selecting = false;
-                    should_copy = selection.moved;
                 }
-
-                let selected_text = should_copy.then(|| {
-                    frame.and_then(|frame| {
-                        self.active_selection()
-                            .as_ref()
-                            .and_then(|selection| frame.selected_text(selection))
-                    })
-                });
-                self.selection = None;
-
-                match selected_text.flatten() {
-                    Some(text) => SelectionAction::CopyToClipboard(text),
-                    None => SelectionAction::Redraw,
+                let Some((text, offsets)) = self
+                    .active_selection()
+                    .and_then(|range| frame?.selected_text_and_offsets(&range))
+                else {
+                    *self = Self::Empty;
+                    return SelectionAction::Redraw;
+                };
+                *self = Self::Held(offsets);
+                if text.is_empty() {
+                    SelectionAction::Redraw
+                } else {
+                    SelectionAction::CopyToClipboard(text)
                 }
             }
         }
     }
 
     pub(crate) fn refresh_focus_from_last_pointer(&mut self, frame: &Frame) -> bool {
-        let Some(selection) = self
-            .selection
-            .as_mut()
-            .filter(|selection| selection.selecting)
-        else {
+        let Self::Dragging(selection) = self else {
             return false;
         };
         if frame
@@ -215,7 +205,7 @@ impl SelectionState {
             })
             .is_none()
         {
-            self.selection = None;
+            *self = Self::Empty;
             return true;
         }
         let Some(point) = frame.selection_point_for(selection.last_x, selection.last_y) else {
@@ -311,8 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn drag_then_up_returns_copy_action_and_clears_selection() {
-        let frame = text_frame("hello");
+    fn drag_release_keeps_the_highlight_after_pointer_movement() {
+        let mut frame = text_frame("hello");
         let mut state = SelectionState::default();
 
         assert_eq!(
@@ -365,7 +355,32 @@ mod tests {
             ),
             SelectionAction::CopyToClipboard("ell".to_string())
         );
-        assert_eq!(state.active_selection(), None);
+        assert!(!state.is_selecting());
+        for event_type in [
+            SelectionMouseEventType::Drag,
+            SelectionMouseEventType::Scroll,
+        ] {
+            assert_eq!(
+                state.handle_event(
+                    SelectionMouseEvent {
+                        event_type,
+                        x: 4,
+                        y: 0,
+                        button: 0
+                    },
+                    Some(&frame)
+                ),
+                SelectionAction::None
+            );
+        }
+        state.apply(&mut frame);
+        let highlighted: String = (0..frame.width())
+            .filter_map(|x| {
+                let cell = frame.cell(x, 0)?;
+                cell.reversed.then_some(cell.character)
+            })
+            .collect();
+        assert_eq!(highlighted, "ell");
     }
 
     #[test]

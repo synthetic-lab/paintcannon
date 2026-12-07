@@ -1235,6 +1235,15 @@ fn selection_refreshes_focus_before_highlighting_scrolled_content() {
             }),
             SelectionAction::CopyToClipboard("aaaaa\nbbbbb".to_string())
         );
+        for (offset, expected) in [(1, 'b'), (0, 'a')] {
+            engine.set_scroll_offset(viewport, 0, offset);
+            let frame = engine.render_frame(6, 1).unwrap();
+            for x in 0..5 {
+                let cell = frame.cell(x, 0).unwrap();
+                assert_eq!(cell.character, expected);
+                assert!(cell.reversed);
+            }
+        }
     }
 }
 

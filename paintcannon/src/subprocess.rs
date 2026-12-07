@@ -1,8 +1,9 @@
 //! Capture command output without blocking on full pipes or leaking reader threads.
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) fn command_output_with_timeout(
@@ -20,11 +21,85 @@ pub(crate) fn command_output_with_timeout(
     if !matches!(result, Ok(Some(_))) {
         // The private process group also covers shell wrappers whose children
         // might otherwise keep the pipes open after the wrapper exits.
-        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-        let _ = child.kill();
-        child.wait()?;
+        kill_and_reap(&mut child)?;
     }
     result
+}
+
+fn kill_and_reap(child: &mut Child) -> io::Result<()> {
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = child.kill();
+    child.wait().map(|_| ())
+}
+
+pub(crate) fn command_success_with_input(
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+    stopped: &AtomicBool,
+) -> io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let result = write_input_and_wait(&mut child, input, deadline, stopped);
+    if result.is_err() {
+        kill_and_reap(&mut child)?;
+    }
+    result
+}
+
+fn write_input_and_wait(
+    child: &mut Child,
+    mut input: &[u8],
+    deadline: Instant,
+    stopped: &AtomicBool,
+) -> io::Result<bool> {
+    let stdin = child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing stdin pipe"))?;
+    set_nonblocking(stdin)?;
+    while !input.is_empty() {
+        if stopped.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match stdin.write(input) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => input = &input[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let fd = libc::pollfd {
+                    fd: stdin.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                poll_pipes(&mut [fd], remaining.min(Duration::from_millis(20)))?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    drop(child.stdin.take());
+    loop {
+        if stopped.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Output>> {
@@ -73,21 +148,7 @@ fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Out
             },
         ];
         // Check child exit at least every 10ms even if it has closed both pipes.
-        let millis = remaining.as_nanos().div_ceil(1_000_000).min(10) as i32;
-        let ready = unsafe {
-            libc::poll(
-                descriptors.as_mut_ptr(),
-                descriptors.len() as libc::nfds_t,
-                millis,
-            )
-        };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
+        poll_pipes(&mut descriptors, remaining.min(Duration::from_millis(10)))?;
         // Read a bounded chunk from each pipe per iteration so a continuous
         // writer cannot starve the other pipe or the deadline check.
         if !out_eof {
@@ -99,9 +160,27 @@ fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Out
     }
 }
 
+fn poll_pipes(descriptors: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
+    let millis = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+    if unsafe {
+        libc::poll(
+            descriptors.as_mut_ptr(),
+            descriptors.len() as libc::nfds_t,
+            millis,
+        )
+    } < 0
+    {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn set_nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
-    // These descriptors belong exclusively to our ChildStdout/ChildStderr.
+    // These descriptors belong exclusively to our ChildStdin/ChildStdout/ChildStderr.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(io::Error::last_os_error());
@@ -132,6 +211,23 @@ fn read_chunk(pipe: &mut impl Read, output: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_out_when_a_clipboard_helper_leaves_stdin_unread() {
+        let mut command = Command::new("sleep");
+        command.arg("10");
+        assert_eq!(
+            command_success_with_input(
+                &mut command,
+                &vec![b'x'; 1024 * 1024],
+                Duration::from_millis(100),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 
     #[test]
     fn drains_both_pipes_while_running() {

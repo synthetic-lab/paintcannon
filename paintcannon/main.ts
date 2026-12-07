@@ -383,10 +383,12 @@ export class PaintClipboardWriteEvent {
   readonly type: "clipboardWrite" = "clipboardWrite";
   readonly text: string;
   readonly success: boolean;
+  readonly message?: string;
 
-  constructor(text: string, success: boolean) {
+  constructor(text: string, success: boolean, message?: string) {
     this.text = text;
     this.success = success;
+    this.message = message;
   }
 }
 
@@ -1886,6 +1888,7 @@ export class PaintCannon {
           const event = new PaintClipboardWriteEvent(
             nativeEvent.clipboardWrite.text,
             nativeEvent.clipboardWrite.success,
+            nativeEvent.clipboardWrite.message,
           );
           for (const listener of Array.from(this.clipboardWriteEventListeners)) {
             listener(event);

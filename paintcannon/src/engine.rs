@@ -451,10 +451,7 @@ pub(crate) enum EngineCommand {
         y: u32,
         response: Sender<Option<ScrollbarHit>>,
     },
-    HandleSelection {
-        event: SelectionMouseEvent,
-        response: Sender<SelectionAction>,
-    },
+    HandleSelection(SelectionMouseEvent),
     HandlePointerMove {
         x: u32,
         y: u32,
@@ -1632,9 +1629,7 @@ impl PaintEngine {
         let bookkeeping_start = Instant::now();
         self.selection
             .refresh_focus_from_last_pointer(&output.frame);
-        output
-            .frame
-            .apply_selection(self.selection.active_selection().as_ref());
+        self.selection.apply(&mut output.frame);
         self.hit_regions = output.hit_regions;
         self.current_frame = Some(output.frame.clone());
         self.refresh_link_hover();

@@ -779,18 +779,30 @@ describe("core clipboard write events", () => {
   it("dispatches clipboard write payloads and success flag to document listeners", () => {
     const paintCannon = new PaintCannon({ fps: 120 });
     const mockNative = currentMockNative();
-    const copied: Array<{ type: string; text: string; success: boolean }> = [];
+    const copied: PaintClipboardWriteEvent[] = [];
 
     paintCannon.addEventListener("clipboardWrite", event => {
-      copied.push({ type: event.type, text: event.text, success: event.success });
+      copied.push(event);
     });
-    mockNative.events.push(clipboardWriteInput("hello"), clipboardWriteInput("oops", false));
+    mockNative.events.push(
+      clipboardWriteInput({ text: "hello", success: true }),
+      clipboardWriteInput({
+        text: "oops",
+        success: false,
+        message: "Wayland clipboard unavailable",
+      }),
+    );
     notifyNativeEvents(paintCannon);
     paintCannon.stop();
 
     expect(copied).toEqual([
       { type: "clipboardWrite", text: "hello", success: true },
-      { type: "clipboardWrite", text: "oops", success: false },
+      {
+        type: "clipboardWrite",
+        text: "oops",
+        success: false,
+        message: "Wayland clipboard unavailable",
+      },
     ]);
     expect(mockNative.renderSyncCalls).toBe(0);
   });
@@ -802,11 +814,11 @@ describe("core clipboard write events", () => {
     const listener = (event: PaintClipboardWriteEvent) => copied.push(event.text);
 
     paintCannon.addEventListener("clipboardWrite", listener);
-    mockNative.events.push(clipboardWriteInput("first"));
+    mockNative.events.push(clipboardWriteInput({ text: "first", success: true }));
     notifyNativeEvents(paintCannon);
 
     paintCannon.removeEventListener("clipboardWrite", listener);
-    mockNative.events.push(clipboardWriteInput("second"));
+    mockNative.events.push(clipboardWriteInput({ text: "second", success: true }));
     notifyNativeEvents(paintCannon);
     paintCannon.stop();
 

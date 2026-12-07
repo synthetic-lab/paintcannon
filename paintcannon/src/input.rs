@@ -30,7 +30,7 @@ use crate::native_event::{
     KeyboardEvent, NativeEvent, NativeEventQueue, TerminalFocusEvent, TerminalMouseEvent,
     TerminalResizeEvent,
 };
-use crate::selection::{SelectionAction, SelectionMouseEvent, SelectionMouseEventType};
+use crate::selection::{SelectionMouseEvent, SelectionMouseEventType};
 use crate::terminal::{
     reset_pointer_shape, reset_terminal, try_query_terminal_size, try_query_tmux_pane_active,
 };
@@ -797,16 +797,12 @@ fn send_selection_event(
         return;
     };
 
-    let (response, _rx) = crossbeam_channel::bounded::<SelectionAction>(1);
-    let _ = renderer_tx.try_send(EngineCommand::HandleSelection {
-        event: SelectionMouseEvent {
-            event_type,
-            x: u32::from(event.column),
-            y: u32::from(event.row),
-            button: mouse_button_value(button),
-        },
-        response,
-    });
+    let _ = renderer_tx.try_send(EngineCommand::HandleSelection(SelectionMouseEvent {
+        event_type,
+        x: u32::from(event.column),
+        y: u32::from(event.row),
+        button: mouse_button_value(button),
+    }));
 }
 
 fn send_pointer_event(
@@ -831,16 +827,12 @@ fn send_selection_cursor_event(
         return;
     };
 
-    let (response, _rx) = crossbeam_channel::bounded::<SelectionAction>(1);
-    let _ = renderer_tx.try_send(EngineCommand::HandleSelection {
-        event: SelectionMouseEvent {
-            event_type: SelectionMouseEventType::Scroll,
-            x: u32::from(event.column),
-            y: u32::from(event.row),
-            button: 0,
-        },
-        response,
-    });
+    let _ = renderer_tx.try_send(EngineCommand::HandleSelection(SelectionMouseEvent {
+        event_type: SelectionMouseEventType::Scroll,
+        x: u32::from(event.column),
+        y: u32::from(event.row),
+        button: 0,
+    }));
 }
 
 fn push_mouse_event(events: &NativeEventQueue, event: TerminalMouseEvent) {

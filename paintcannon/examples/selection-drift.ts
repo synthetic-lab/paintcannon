@@ -31,7 +31,7 @@ function main(): void {
   );
   root.appendChild(
     line(
-      pc.createTextNode('Release while "Exploring..." is shown. Check the copied text.'),
+      pc.createTextNode('Release while "Exploring..." is shown. Check the copy or highlight.'),
       "#e5e7eb",
     ),
   );
@@ -113,7 +113,9 @@ function main(): void {
   }
 
   pc.addEventListener("clipboardWrite", event => {
-    copiedText.nodeValue = `Last copy: ${JSON.stringify(event.text)}`;
+    copiedText.nodeValue = event.success
+      ? `Last copy: ${JSON.stringify(event.text)}`
+      : (event.message ?? "Copy failed");
   });
 
   pc.addEventListener("keydown", event => {

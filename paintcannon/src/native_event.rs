@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use napi_derive::napi;
 
+use crate::clipboard::write::CopyOutcome;
 use crate::engine::{EngineIntersectionEvent, EngineScrollEvent, EngineTransitionEvent};
 use crate::glyph_detection::NerdFontSet;
 use crate::layout::AbsoluteRect;
@@ -107,6 +108,7 @@ pub struct ScrollEvent {
 pub struct ClipboardWritePayload {
     pub text: String,
     pub success: bool,
+    pub message: Option<String>,
 }
 
 #[napi(object)]
@@ -158,9 +160,13 @@ impl NativeEvent {
         Self::with_kind("paste", |native| native.paste = Some(data))
     }
 
-    pub(crate) fn clipboard_write(text: String, success: bool) -> Self {
+    pub(crate) fn clipboard_write(text: String, outcome: CopyOutcome) -> Self {
         Self::with_kind("clipboardWrite", |native| {
-            native.clipboard_write = Some(ClipboardWritePayload { text, success })
+            native.clipboard_write = Some(ClipboardWritePayload {
+                text,
+                success: outcome == CopyOutcome::Confirmed,
+                message: outcome.message().map(str::to_owned),
+            })
         })
     }
 

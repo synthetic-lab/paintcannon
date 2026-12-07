@@ -1,7 +1,9 @@
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+pub(crate) const SSH_MARKERS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
 pub(super) fn from_environment<'a>(mut value: impl FnMut(&str) -> Option<&'a [u8]>) -> bool {
-    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+    SSH_MARKERS
         .into_iter()
         .any(|key| value(key).is_some_and(|value| !value.is_empty()))
 }

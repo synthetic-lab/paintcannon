@@ -11,3 +11,4 @@ mod tmux;
 pub(crate) use capabilities::{Capabilities, HyperlinkCapability, NotificationProtocols};
 pub(crate) use detection::Detection;
 pub(crate) use monitor::CapabilityMonitor;
+pub(crate) use ssh::SSH_MARKERS;

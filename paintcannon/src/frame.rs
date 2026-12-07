@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 
 use taffy::Point;
 use termprofile::TermProfile;
@@ -35,6 +36,8 @@ pub(crate) struct SelectionPoint {
     pub(crate) source: usize,
     pub(crate) offset: usize,
 }
+
+pub(crate) type SelectedOffsets = HashMap<usize, RangeInclusive<usize>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Frame {
@@ -630,10 +633,22 @@ impl Frame {
         let Some(range) = self.selection_range(selection) else {
             return;
         };
+        self.highlight_cells(|order, _| range.contains(&order));
+    }
+
+    pub(crate) fn apply_held_selection(&mut self, offsets: &SelectedOffsets) {
+        self.highlight_cells(|_, point| {
+            offsets
+                .get(&point.source)
+                .is_some_and(|range| range.contains(&point.offset))
+        });
+    }
+
+    fn highlight_cells(&mut self, selected: impl Fn(usize, SelectionPoint) -> bool) {
         for cell in &mut self.cells {
             if cell
                 .selection_order
-                .is_some_and(|order| range.contains(&order))
+                .is_some_and(|order| selected(order, self.selection_units[order].point))
             {
                 if let Some(background) = cell.selection_background {
                     cell.background = background;
@@ -645,13 +660,29 @@ impl Frame {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn selected_text(&self, selection: &Selection) -> Option<String> {
+        self.selected_text_and_offsets(selection)
+            .map(|(text, _)| text)
+            .filter(|text| !text.is_empty())
+    }
+
+    pub(crate) fn selected_text_and_offsets(
+        &self,
+        selection: &Selection,
+    ) -> Option<(String, SelectedOffsets)> {
         let range = self.selection_range(selection)?;
+        let mut offsets = SelectedOffsets::new();
         let mut lines = Vec::new();
         let mut previous_unit: Option<&SelectionUnit> = None;
         let mut current_line = String::new();
 
         for unit in &self.selection_units[range] {
+            let point = unit.point;
+            let span = offsets
+                .entry(point.source)
+                .or_insert(point.offset..=point.offset);
+            *span = (*span.start()).min(point.offset)..=(*span.end()).max(point.offset);
             if let Some(previous) = previous_unit {
                 let line_breaks = match (previous.logical_line, unit.logical_line) {
                     (Some(previous), Some(current))
@@ -681,8 +712,7 @@ impl Frame {
             lines.push(current_line.trim_end().to_string());
         }
 
-        let text = lines.join("\n");
-        (!text.is_empty()).then_some(text)
+        Some((lines.join("\n"), offsets))
     }
 
     pub(crate) fn selection_point_for(&self, x: u32, y: u32) -> Option<SelectionPoint> {
