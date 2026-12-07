@@ -6,9 +6,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
+use tempfile::NamedTempFile;
 use termprofile::EnvVarSource;
 
-use crate::subprocess::command_success_with_input;
+use crate::subprocess::{command_output_with_timeout, command_success_with_input};
 use crate::terminal::{base64_encode, has_terminal_name};
 use crate::terminal_capabilities::SSH_MARKERS;
 
@@ -42,11 +43,12 @@ struct ClipboardRoutes {
     remote: bool,
     multiplexer: bool,
     headless: bool,
+    wsl: bool,
     unavailable: &'static str,
 }
 
 impl ClipboardRoutes {
-    // Pi tries the available desktop clipboard tools in order.
+    // Pi tries desktop tools in order, then WSL interop, and forwards remote or headless copies via OSC 52.
     // https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/utils/clipboard.ts
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
@@ -91,6 +93,14 @@ impl ClipboardRoutes {
                 }
             }
         }
+        // WSL can omit shell markers. Pi also checks the kernel version in that case.
+        // https://github.com/earendil-works/pi/pull/12634
+        let wsl = os == "linux"
+            && (["WSL_DISTRO_NAME", "WSL_INTEROP", "WSLENV"]
+                .into_iter()
+                .any(set)
+                || std::fs::read_to_string("/proc/version")
+                    .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")));
         Self {
             tools,
             remote: SSH_MARKERS.into_iter().any(set)
@@ -101,6 +111,7 @@ impl ClipboardRoutes {
                 .any(set)
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
             headless: os == "linux" && !wayland && !x11 && !termux,
+            wsl,
             unavailable: if termux {
                 "Clipboard unavailable. Install the Termux:API app and termux-api package"
             } else if wayland {
@@ -140,6 +151,12 @@ impl ClipboardRoutes {
         if stopped.load(Ordering::Relaxed) {
             return CopyOutcome::Failed("Clipboard write cancelled");
         }
+        if !copied && self.wsl {
+            copied = copy_via_windows_clipboard(text, stopped).unwrap_or(false);
+        }
+        if stopped.load(Ordering::Relaxed) {
+            return CopyOutcome::Failed("Clipboard write cancelled");
+        }
         if self.remote || (!copied && self.headless) {
             return match emit_osc52(text, terminal) {
                 Ok(()) => CopyOutcome::Unconfirmed,
@@ -163,6 +180,32 @@ fn emit_osc52(text: &str, terminal: &mut impl Write) -> Result<(), &'static str>
         .write_all(sequence.as_bytes())
         .and_then(|()| terminal.flush())
         .map_err(|_| "Clipboard unavailable. Writing OSC 52 to the terminal failed")
+}
+
+// Pi passes UTF-8 through a private file because Windows clipboard helpers decode stdin using the console code page.
+// https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/utils/clipboard.ts#L29-L51
+fn copy_via_windows_clipboard(text: &str, stopped: &AtomicBool) -> io::Result<bool> {
+    let mut file = NamedTempFile::new()?;
+    file.write_all(text.as_bytes())?;
+    let mut convert = Command::new("wslpath");
+    convert.arg("-w").arg(file.path());
+    let Some(output) = command_output_with_timeout(convert, Duration::from_secs(1))?
+        .filter(|output| output.status.success())
+    else {
+        return Ok(false);
+    };
+    let path = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+    let path = path.trim_end_matches(['\r', '\n']);
+    if path.is_empty() || stopped.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; Set-Clipboard -Value ([System.IO.File]::ReadAllText('{}', [System.Text.Encoding]::UTF8))",
+        path.replace('\'', "''")
+    );
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    command_success_with_input(&mut command, &[], COMMAND_TIMEOUT, stopped)
 }
 
 pub(crate) struct CopyRequest {
@@ -224,7 +267,6 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::NamedTempFile;
 
     #[test]
     fn system_clipboard_confirmation_does_not_require_a_terminal_identity() {
@@ -334,6 +376,7 @@ mod tests {
     #[test]
     fn headless_terminal_copy_enforces_the_encoded_limit_without_truncating_text() {
         let mut routes = ClipboardRoutes::detect("linux", &HashMap::<&str, &str>::new());
+        routes.wsl = false;
         let stopped = AtomicBool::new(false);
         let mut terminal = Vec::new();
         let mut text = "雪".repeat(25_000);

@@ -24,12 +24,10 @@ termprofile = { version = "0.2", features = ["color-cache", "convert", "terminfo
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+tempfile = { version = "3.27.0", default-features = false }
 
 [build-dependencies]
 napi-build = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
-
-[dev-dependencies]
-tempfile = { version = "3.27.0", default-features = false }
