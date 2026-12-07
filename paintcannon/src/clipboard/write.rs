@@ -40,6 +40,7 @@ struct ClipboardRoutes {
     tools: Vec<ClipboardTool>,
     remote: bool,
     multiplexer: bool,
+    unavailable: &'static str,
 }
 
 impl ClipboardRoutes {
@@ -47,6 +48,7 @@ impl ClipboardRoutes {
     // https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/utils/clipboard.ts
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
+        let wayland = set("WAYLAND_DISPLAY");
         let mut tools = Vec::new();
         match os {
             "macos" => {
@@ -61,7 +63,18 @@ impl ClipboardRoutes {
                 tools.push(ClipboardTool::Native);
                 tools.push(ClipboardTool::Command(Command::new("clip.exe")));
             }
-            _ => {}
+            _ => {
+                if wayland {
+                    let mut command = Command::new("wl-copy");
+                    command.args(["-t", "text/plain"]);
+                    // Each seat has its own clipboard. A missing --seat lets wl-copy choose one.
+                    // https://github.com/bugaevc/wl-clipboard/blob/v2.2.1/data/wl-clipboard.1#L71-L83
+                    if let Some(seat) = env.var("XDG_SEAT").filter(|seat| !seat.is_empty()) {
+                        command.args(["--seat", &seat]);
+                    }
+                    tools.push(ClipboardTool::Command(command));
+                }
+            }
         }
         Self {
             tools,
@@ -70,6 +83,11 @@ impl ClipboardRoutes {
                 .into_iter()
                 .any(set)
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
+            unavailable: if wayland {
+                "Clipboard unavailable. Install wl-clipboard or check Wayland access"
+            } else {
+                "Clipboard unavailable"
+            },
         }
     }
 
@@ -106,7 +124,7 @@ impl ClipboardRoutes {
         match (copied, self.multiplexer) {
             (true, false) => CopyOutcome::Confirmed,
             (true, true) => CopyOutcome::Unconfirmed,
-            (false, _) => CopyOutcome::Failed("Clipboard unavailable"),
+            (false, _) => CopyOutcome::Failed(self.unavailable),
         }
     }
 }
@@ -168,6 +186,8 @@ impl ClipboardWriter {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn system_clipboard_confirmation_does_not_require_a_terminal_identity() {
@@ -202,5 +222,46 @@ mod tests {
                 CopyOutcome::Failed(_)
             ));
         }
+    }
+
+    #[test]
+    fn wayland_copy_preserves_utf8_and_reports_helper_failure() {
+        let bin = tempfile::tempdir().unwrap();
+        let log = bin.path().join("calls");
+        let value = bin.path().join("value");
+        let helper = bin.path().join("wl-copy");
+        fs::write(
+            &helper,
+            "#!/bin/sh\necho \"$*\" > \"$LOG\"\nexec /bin/cat > \"$VALUE\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut routes = ClipboardRoutes::detect(
+            "linux",
+            &HashMap::from([("WAYLAND_DISPLAY", "wayland-0"), ("XDG_SEAT", "seat1")]),
+        );
+        for tool in &mut routes.tools {
+            let ClipboardTool::Command(command) = tool else {
+                panic!("expected a Linux helper")
+            };
+            command
+                .env("PATH", bin.path())
+                .env("LOG", &log)
+                .env("VALUE", &value);
+        }
+        let text = "café\n雪\n";
+        let stopped = AtomicBool::new(false);
+        assert_eq!(routes.copy(text, &stopped), CopyOutcome::Confirmed);
+        assert_eq!(fs::read_to_string(&value).unwrap(), text);
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "-t text/plain --seat seat1\n"
+        );
+        fs::remove_file(helper).unwrap();
+        assert!(matches!(
+            routes.copy("new", &stopped),
+            CopyOutcome::Failed(_)
+        ));
+        assert_eq!(fs::read_to_string(value).unwrap(), text);
     }
 }
