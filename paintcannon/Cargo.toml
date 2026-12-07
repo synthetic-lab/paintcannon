@@ -27,3 +27,6 @@ unicode-width = "0.2"
 
 [build-dependencies]
 napi-build = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+arboard = { version = "3.7.0", default-features = false }

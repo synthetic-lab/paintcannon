@@ -31,24 +31,34 @@ impl CopyOutcome {
     }
 }
 
+enum ClipboardTool {
+    Native,
+    Command(Command),
+}
+
 struct ClipboardRoutes {
-    command: Option<Command>,
+    tools: Vec<ClipboardTool>,
+    remote: bool,
     multiplexer: bool,
 }
 
 impl ClipboardRoutes {
+    // Pi tries the available desktop clipboard tools in order.
+    // https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/utils/clipboard.ts
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
-        let remote = SSH_MARKERS.into_iter().any(set) || set("MOSH_CONNECTION");
-        let command = (os == "macos" && !remote).then(|| {
+        let mut tools = Vec::new();
+        if os == "macos" {
+            tools.push(ClipboardTool::Native);
             // pbcopy uses the locale to decode text for the general pasteboard.
             // https://man.freebsd.org/cgi/man.cgi?query=pbcopy&manpath=macOS+26.7
             let mut command = Command::new("/usr/bin/pbcopy");
             command.env("LC_ALL", "en_US.UTF-8");
-            command
-        });
+            tools.push(ClipboardTool::Command(command));
+        }
         Self {
-            command,
+            tools,
+            remote: SSH_MARKERS.into_iter().any(set) || set("MOSH_CONNECTION"),
             multiplexer: ["TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME"]
                 .into_iter()
                 .any(set)
@@ -57,11 +67,32 @@ impl ClipboardRoutes {
     }
 
     fn copy(&mut self, text: &str, stopped: &AtomicBool) -> CopyOutcome {
-        let copied = !stopped.load(Ordering::Relaxed)
-            && self.command.as_mut().is_some_and(|command| {
-                command_success_with_input(command, text.as_bytes(), COMMAND_TIMEOUT, stopped)
-                    .unwrap_or(false)
-            });
+        if self.remote {
+            return CopyOutcome::Failed("Clipboard unavailable");
+        }
+        let mut copied = false;
+        for tool in &mut self.tools {
+            if stopped.load(Ordering::Relaxed) {
+                break;
+            }
+            copied = match tool {
+                // arboard writes plain text to the system clipboard on macOS.
+                // https://docs.rs/arboard/3.7.0/arboard/struct.Clipboard.html#method.set_text
+                #[cfg(target_os = "macos")]
+                ClipboardTool::Native => arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_text(text))
+                    .is_ok(),
+                #[cfg(not(target_os = "macos"))]
+                ClipboardTool::Native => false,
+                ClipboardTool::Command(command) => {
+                    command_success_with_input(command, text.as_bytes(), COMMAND_TIMEOUT, stopped)
+                        .unwrap_or(false)
+                }
+            };
+            if copied {
+                break;
+            }
+        }
         if stopped.load(Ordering::Relaxed) {
             return CopyOutcome::Failed("Clipboard write cancelled");
         }
@@ -149,10 +180,14 @@ mod tests {
             ),
         ] {
             let mut routes = ClipboardRoutes::detect("macos", &env);
-            if let Some(command) = &mut routes.command {
+            routes.tools.retain_mut(|tool| {
+                let ClipboardTool::Command(command) = tool else {
+                    return false;
+                };
                 *command = Command::new("grep");
                 command.args(["-qx", "selected"]);
-            }
+                true
+            });
             let stopped = AtomicBool::new(false);
             assert_eq!(routes.copy("selected\n", &stopped), expected);
             assert!(matches!(
