@@ -266,6 +266,10 @@ PaintCannon image renderer.
 
 With `captureMouse` enabled, releasing a drag requests a copy of the selected text.
 
+Set `PAINTCANNON_CLIPBOARD_OSC52=1` to forward copies from remote IDE or multiplexer sessions
+without SSH or Mosh markers.
+PaintCannon limits each OSC 52 request to 100,000 base64 characters and treats delivery as unconfirmed.
+
 A confirmed copy in a direct local session clears the highlight. Otherwise the selection stays
 highlighted until the next click or drag. Copy requests run in order while the app continues rendering.
 For a manual copy, use the terminal's own selection gesture.

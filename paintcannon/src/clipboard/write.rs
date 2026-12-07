@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -9,10 +9,11 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use termprofile::EnvVarSource;
 
 use crate::subprocess::command_success_with_input;
-use crate::terminal::has_terminal_name;
+use crate::terminal::{base64_encode, has_terminal_name};
 use crate::terminal_capabilities::SSH_MARKERS;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_OSC52_ENCODED_LENGTH: usize = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CopyOutcome {
@@ -91,7 +92,9 @@ impl ClipboardRoutes {
         }
         Self {
             tools,
-            remote: SSH_MARKERS.into_iter().any(set) || set("MOSH_CONNECTION"),
+            remote: SSH_MARKERS.into_iter().any(set)
+                || set("MOSH_CONNECTION")
+                || env.var("PAINTCANNON_CLIPBOARD_OSC52").as_deref() == Some("1"),
             multiplexer: ["TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME"]
                 .into_iter()
                 .any(set)
@@ -108,10 +111,7 @@ impl ClipboardRoutes {
         }
     }
 
-    fn copy(&mut self, text: &str, stopped: &AtomicBool) -> CopyOutcome {
-        if self.remote {
-            return CopyOutcome::Failed("Clipboard unavailable");
-        }
+    fn copy(&mut self, text: &str, terminal: &mut impl Write, stopped: &AtomicBool) -> CopyOutcome {
         let mut copied = false;
         for tool in &mut self.tools {
             if stopped.load(Ordering::Relaxed) {
@@ -138,12 +138,29 @@ impl ClipboardRoutes {
         if stopped.load(Ordering::Relaxed) {
             return CopyOutcome::Failed("Clipboard write cancelled");
         }
+        if self.remote {
+            return match emit_osc52(text, terminal) {
+                Ok(()) => CopyOutcome::Unconfirmed,
+                Err(reason) => CopyOutcome::Failed(reason),
+            };
+        }
         match (copied, self.multiplexer) {
             (true, false) => CopyOutcome::Confirmed,
             (true, true) => CopyOutcome::Unconfirmed,
             (false, _) => CopyOutcome::Failed(self.unavailable),
         }
     }
+}
+
+fn emit_osc52(text: &str, terminal: &mut impl Write) -> Result<(), &'static str> {
+    if text.len().div_ceil(3) > MAX_OSC52_ENCODED_LENGTH / 4 {
+        return Err("Clipboard unavailable. Text exceeds the OSC 52 size limit");
+    }
+    let sequence = format!("\x1b]52;c;{}\x07", base64_encode(text.as_bytes()));
+    terminal
+        .write_all(sequence.as_bytes())
+        .and_then(|()| terminal.flush())
+        .map_err(|_| "Clipboard unavailable. Writing OSC 52 to the terminal failed")
 }
 
 pub(crate) struct CopyRequest {
@@ -172,7 +189,7 @@ impl ClipboardWriter {
                         break;
                     }
                     let outcome = ClipboardRoutes::detect(std::env::consts::OS, &termprofile::Env)
-                        .copy(&request.text, &stop_worker);
+                        .copy(&request.text, &mut io::stdout(), &stop_worker);
                     if results.send((request, outcome)).is_err() {
                         break;
                     }
@@ -205,6 +222,7 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn system_clipboard_confirmation_does_not_require_a_terminal_identity() {
@@ -218,10 +236,6 @@ mod tests {
                 HashMap::from([("TMUX", "socket")]),
                 CopyOutcome::Unconfirmed,
             ),
-            (
-                HashMap::from([("SSH_TTY", "/dev/pts/0")]),
-                CopyOutcome::Failed("Clipboard unavailable"),
-            ),
         ] {
             let mut routes = ClipboardRoutes::detect("macos", &env);
             routes.tools.retain_mut(|tool| {
@@ -233,9 +247,12 @@ mod tests {
                 true
             });
             let stopped = AtomicBool::new(false);
-            assert_eq!(routes.copy("selected\n", &stopped), expected);
+            assert_eq!(
+                routes.copy("selected\n", &mut io::sink(), &stopped),
+                expected
+            );
             assert!(matches!(
-                routes.copy("other\n", &stopped),
+                routes.copy("other\n", &mut io::sink(), &stopped),
                 CopyOutcome::Failed(_)
             ));
         }
@@ -273,8 +290,12 @@ mod tests {
                 .env("VALUE", &value);
         }
         let text = "café\n雪\n";
+        let mut terminal = Vec::new();
         let stopped = AtomicBool::new(false);
-        assert_eq!(routes.copy(text, &stopped), CopyOutcome::Confirmed);
+        assert_eq!(
+            routes.copy(text, &mut terminal, &stopped),
+            CopyOutcome::Confirmed
+        );
         assert_eq!(fs::read_to_string(&value).unwrap(), text);
         assert_eq!(
             fs::read_to_string(log).unwrap(),
@@ -282,9 +303,29 @@ mod tests {
         );
         fs::remove_file(bin.path().join("xsel")).unwrap();
         assert!(matches!(
-            routes.copy("new", &stopped),
+            routes.copy("new", &mut terminal, &stopped),
             CopyOutcome::Failed(_)
         ));
+        assert!(terminal.is_empty());
         assert_eq!(fs::read_to_string(value).unwrap(), text);
+    }
+
+    #[test]
+    fn remote_copy_also_sends_to_the_terminal_after_a_successful_host_write() {
+        for marker in ["SSH_TTY", "MOSH_CONNECTION", "PAINTCANNON_CLIPBOARD_OSC52"] {
+            let stored = NamedTempFile::new().unwrap();
+            let mut routes = ClipboardRoutes::detect("macos", &HashMap::from([(marker, "1")]));
+            let mut host = Command::new("sh");
+            host.args(["-c", "cat > \"$VALUE\""])
+                .env("VALUE", stored.path());
+            routes.tools = vec![ClipboardTool::Command(host)];
+            let mut terminal = Vec::new();
+            assert_eq!(
+                routes.copy("café", &mut terminal, &AtomicBool::new(false)),
+                CopyOutcome::Unconfirmed
+            );
+            assert_eq!(fs::read_to_string(stored.path()).unwrap(), "café");
+            assert_eq!(terminal, b"\x1b]52;c;Y2Fmw6k=\x07");
+        }
     }
 }
