@@ -49,6 +49,7 @@ impl ClipboardRoutes {
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
         let wayland = set("WAYLAND_DISPLAY");
+        let x11 = set("DISPLAY");
         let mut tools = Vec::new();
         match os {
             "macos" => {
@@ -74,6 +75,14 @@ impl ClipboardRoutes {
                     }
                     tools.push(ClipboardTool::Command(command));
                 }
+                if x11 {
+                    let mut xclip = Command::new("xclip");
+                    xclip.args(["-selection", "clipboard"]);
+                    tools.push(ClipboardTool::Command(xclip));
+                    let mut xsel = Command::new("xsel");
+                    xsel.args(["--clipboard", "--input"]);
+                    tools.push(ClipboardTool::Command(xsel));
+                }
             }
         }
         Self {
@@ -85,6 +94,8 @@ impl ClipboardRoutes {
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
             unavailable: if wayland {
                 "Clipboard unavailable. Install wl-clipboard or check Wayland access"
+            } else if x11 {
+                "Clipboard unavailable. Install xclip or xsel, or check X11 access"
             } else {
                 "Clipboard unavailable"
             },
@@ -225,20 +236,26 @@ mod tests {
     }
 
     #[test]
-    fn wayland_copy_preserves_utf8_and_reports_helper_failure() {
+    fn desktop_falls_through_available_displays_and_preserves_utf8() {
         let bin = tempfile::tempdir().unwrap();
         let log = bin.path().join("calls");
         let value = bin.path().join("value");
-        let helper = bin.path().join("wl-copy");
-        fs::write(
-            &helper,
-            "#!/bin/sh\necho \"$*\" > \"$LOG\"\nexec /bin/cat > \"$VALUE\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        for (program, script) in [
+            ("wl-copy", "exit 1"),
+            ("xclip", "exit 1"),
+            ("xsel", "exec /bin/cat > \"$VALUE\""),
+        ] {
+            let path = bin.path().join(program);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\necho \"{program} $*\" >> \"$LOG\"\n{script}\n"),
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let mut routes = ClipboardRoutes::detect(
             "linux",
-            &HashMap::from([("WAYLAND_DISPLAY", "wayland-0"), ("XDG_SEAT", "seat1")]),
+            &HashMap::from([("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
         );
         for tool in &mut routes.tools {
             let ClipboardTool::Command(command) = tool else {
@@ -255,9 +272,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&value).unwrap(), text);
         assert_eq!(
             fs::read_to_string(log).unwrap(),
-            "-t text/plain --seat seat1\n"
+            "wl-copy -t text/plain\nxclip -selection clipboard\nxsel --clipboard --input\n"
         );
-        fs::remove_file(helper).unwrap();
+        fs::remove_file(bin.path().join("xsel")).unwrap();
         assert!(matches!(
             routes.copy("new", &stopped),
             CopyOutcome::Failed(_)
