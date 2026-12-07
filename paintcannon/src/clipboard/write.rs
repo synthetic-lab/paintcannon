@@ -48,13 +48,20 @@ impl ClipboardRoutes {
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
         let mut tools = Vec::new();
-        if os == "macos" {
-            tools.push(ClipboardTool::Native);
-            // pbcopy uses the locale to decode text for the general pasteboard.
-            // https://man.freebsd.org/cgi/man.cgi?query=pbcopy&manpath=macOS+26.7
-            let mut command = Command::new("/usr/bin/pbcopy");
-            command.env("LC_ALL", "en_US.UTF-8");
-            tools.push(ClipboardTool::Command(command));
+        match os {
+            "macos" => {
+                tools.push(ClipboardTool::Native);
+                // pbcopy uses the locale to decode text for the general pasteboard.
+                // https://man.freebsd.org/cgi/man.cgi?query=pbcopy&manpath=macOS+26.7
+                let mut command = Command::new("/usr/bin/pbcopy");
+                command.env("LC_ALL", "en_US.UTF-8");
+                tools.push(ClipboardTool::Command(command));
+            }
+            "windows" => {
+                tools.push(ClipboardTool::Native);
+                tools.push(ClipboardTool::Command(Command::new("clip.exe")));
+            }
+            _ => {}
         }
         Self {
             tools,
@@ -76,13 +83,13 @@ impl ClipboardRoutes {
                 break;
             }
             copied = match tool {
-                // arboard writes plain text to the system clipboard on macOS.
+                // arboard writes plain text to the system clipboard on macOS and Windows.
                 // https://docs.rs/arboard/3.7.0/arboard/struct.Clipboard.html#method.set_text
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 ClipboardTool::Native => arboard::Clipboard::new()
                     .and_then(|mut clipboard| clipboard.set_text(text))
                     .is_ok(),
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 ClipboardTool::Native => false,
                 ClipboardTool::Command(command) => {
                     command_success_with_input(command, text.as_bytes(), COMMAND_TIMEOUT, stopped)
