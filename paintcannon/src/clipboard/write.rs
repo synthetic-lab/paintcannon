@@ -44,6 +44,7 @@ struct ClipboardRoutes {
     multiplexer: bool,
     headless: bool,
     wsl: bool,
+    windows_terminal: bool,
     unavailable: &'static str,
 }
 
@@ -112,6 +113,7 @@ impl ClipboardRoutes {
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
             headless: os == "linux" && !wayland && !x11 && !termux,
             wsl,
+            windows_terminal: set("WT_SESSION"),
             unavailable: if termux {
                 "Clipboard unavailable. Install the Termux:API app and termux-api package"
             } else if wayland {
@@ -152,6 +154,9 @@ impl ClipboardRoutes {
             return CopyOutcome::Failed("Clipboard write cancelled");
         }
         if !copied && self.wsl {
+            if self.windows_terminal && emit_osc52(text, terminal).is_ok() {
+                return CopyOutcome::Unconfirmed;
+            }
             copied = copy_via_windows_clipboard(text, stopped).unwrap_or(false);
         }
         if stopped.load(Ordering::Relaxed) {
