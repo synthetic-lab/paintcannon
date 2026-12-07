@@ -41,6 +41,7 @@ struct ClipboardRoutes {
     tools: Vec<ClipboardTool>,
     remote: bool,
     multiplexer: bool,
+    headless: bool,
     unavailable: &'static str,
 }
 
@@ -99,6 +100,7 @@ impl ClipboardRoutes {
                 .into_iter()
                 .any(set)
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
+            headless: os == "linux" && !wayland && !x11 && !termux,
             unavailable: if termux {
                 "Clipboard unavailable. Install the Termux:API app and termux-api package"
             } else if wayland {
@@ -138,7 +140,7 @@ impl ClipboardRoutes {
         if stopped.load(Ordering::Relaxed) {
             return CopyOutcome::Failed("Clipboard write cancelled");
         }
-        if self.remote {
+        if self.remote || (!copied && self.headless) {
             return match emit_osc52(text, terminal) {
                 Ok(()) => CopyOutcome::Unconfirmed,
                 Err(reason) => CopyOutcome::Failed(reason),
@@ -327,5 +329,28 @@ mod tests {
             assert_eq!(fs::read_to_string(stored.path()).unwrap(), "café");
             assert_eq!(terminal, b"\x1b]52;c;Y2Fmw6k=\x07");
         }
+    }
+
+    #[test]
+    fn headless_terminal_copy_enforces_the_encoded_limit_without_truncating_text() {
+        let mut routes = ClipboardRoutes::detect("linux", &HashMap::<&str, &str>::new());
+        let stopped = AtomicBool::new(false);
+        let mut terminal = Vec::new();
+        let mut text = "雪".repeat(25_000);
+        assert_eq!(
+            routes.copy(&text, &mut terminal, &stopped),
+            CopyOutcome::Unconfirmed
+        );
+        assert_eq!(
+            terminal.len(),
+            b"\x1b]52;c;\x07".len() + MAX_OSC52_ENCODED_LENGTH
+        );
+        terminal.clear();
+        text.push('x');
+        assert!(matches!(
+            routes.copy(&text, &mut terminal, &stopped),
+            CopyOutcome::Failed(_)
+        ));
+        assert!(terminal.is_empty());
     }
 }
