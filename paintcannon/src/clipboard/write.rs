@@ -48,6 +48,7 @@ impl ClipboardRoutes {
     // https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/utils/clipboard.ts
     fn detect(os: &str, env: &impl EnvVarSource) -> Self {
         let set = |key| env.var(key).is_some_and(|value| !value.is_empty());
+        let termux = set("TERMUX_VERSION");
         let wayland = set("WAYLAND_DISPLAY");
         let x11 = set("DISPLAY");
         let mut tools = Vec::new();
@@ -65,6 +66,9 @@ impl ClipboardRoutes {
                 tools.push(ClipboardTool::Command(Command::new("clip.exe")));
             }
             _ => {
+                if termux {
+                    tools.push(ClipboardTool::Command(Command::new("termux-clipboard-set")));
+                }
                 if wayland {
                     let mut command = Command::new("wl-copy");
                     command.args(["-t", "text/plain"]);
@@ -92,7 +96,9 @@ impl ClipboardRoutes {
                 .into_iter()
                 .any(set)
                 || has_terminal_name(env, &["tmux", "screen", "zellij"]),
-            unavailable: if wayland {
+            unavailable: if termux {
+                "Clipboard unavailable. Install the Termux:API app and termux-api package"
+            } else if wayland {
                 "Clipboard unavailable. Install wl-clipboard or check Wayland access"
             } else if x11 {
                 "Clipboard unavailable. Install xclip or xsel, or check X11 access"
