@@ -35,6 +35,35 @@ pub(super) struct Terminal {
 
 const TERMINALS: &[Terminal] = &[
     Terminal {
+        // https://www.superlogical.com/rex/changelog
+        term: &["xterm-rex"],
+        term_program: &["rex"],
+        capabilities: TerminalCapabilities {
+            // OSC 52 copies to the focused Rex client's clipboard.
+            // https://www.superlogical.com/rex/changelog
+            osc52: true,
+            // Terminal notifications accept both OSC 9 and OSC 777.
+            // https://www.superlogical.com/rex/docs/reference/mac-settings
+            notifications: NotificationProtocols::SIMPLE,
+            // The Rex client can run on a different OS than the server.
+            // https://www.superlogical.com/rex/docs/reference/mac-settings
+            // https://www.superlogical.com/rex/changelog?platform=windows
+            osc8: HyperlinkSupport::Supported {
+                open_hint: "Ctrl-Click to open (Cmd-Click on macOS)",
+            },
+            // Rex Server handles Kitty graphics, which use APC framing.
+            // https://www.superlogical.com/rex/changelog
+            supports_apc: true,
+            // Rex bundles Symbols Nerd Font as an icon fallback.
+            // https://www.superlogical.com/rex/changelog
+            nerd_font: true,
+            // Rex for Mac 1.0.0 (2275): GhosttyRender's built-in sprites cover
+            // U+1FB3C..U+1FB67, including all four smooth mosaic corners.
+            // https://www.superlogical.com/rex/download
+            symbols_for_legacy_computing: true,
+        },
+    },
+    Terminal {
         // TERM defaults to generic xterm-256color, not an Otty-specific identifier:
         // https://docs.otty.sh/terminal-features/term-value
         term: &[],
