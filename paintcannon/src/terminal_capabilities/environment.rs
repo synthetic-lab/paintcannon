@@ -180,6 +180,9 @@ mod tests {
     fn local_copy_fallback_requires_a_local_client_without_confirmed_osc52() {
         for (program, supported) in [
             ("ghostty", true),
+            ("terminology", true),
+            ("hyper", false),
+            ("urxvt", false),
             ("gnome-terminal", false),
             ("Apple_Terminal", false),
             ("unknown", false),

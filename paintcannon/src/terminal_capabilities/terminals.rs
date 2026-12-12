@@ -94,7 +94,8 @@ const TERMINALS: &[Terminal] = &[
         term_program: &["hterm"],
         capabilities: TerminalCapabilities {
             // enableClipboardWrite defaults to true:
-            // https://github.com/chromium/hterm/blob/master/js/hterm_vt.js
+            // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js#71
+            // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js#2220
             osc52: true,
             // OSC 9 and OSC 777;notify both call hterm.notify (browser permissions apply).
             // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js
@@ -118,7 +119,9 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["hyper"],
         capabilities: TerminalCapabilities {
-            // Do not assume the xterm.js clipboard addon is installed.
+            // Stock Hyper does not load xterm.js's optional OSC 52 clipboard addon.
+            // https://github.com/vercel/hyper/blob/canary/lib/components/term.tsx#L6-L16
+            // https://github.com/xtermjs/xterm.js/tree/master/addons/addon-clipboard
             osc52: false,
             // No built-in OSC 9/777 notification handler in Hyper's xterm.js setup;
             // notification plugins are not evidence of support in a stock install.
@@ -165,7 +168,10 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["terminology"],
         capabilities: TerminalCapabilities {
-            osc52: false,
+            // OSC 52 writes default to enabled, independently of read permission.
+            // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c#L4821-L4842
+            // https://github.com/borisfaure/terminology/blob/master/src/bin/config.c#L633
+            osc52: true,
             // OSC 777;notify is implemented; OSC 9 messages are not. The
             // notification_escapes setting defaults to true (config.c).
             // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c (_handle_xterm_777_command)
@@ -560,6 +566,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["apple_terminal"],
         capabilities: TerminalCapabilities {
+            // Terminal.app on macOS 26 silently ignores OSC 52 writes.
+            // https://github.com/1jehuang/jcode/issues/505
             osc52: false,
             // No documented OSC 9/777 desktop-message support. Apple's alert
             // documentation describes BEL sound/flash/Dock attention instead;
@@ -628,6 +636,10 @@ const TERMINALS: &[Terminal] = &[
         ],
         term_program: &["rxvt", "rxvt-unicode", "urxvt"],
         capabilities: TerminalCapabilities {
+            // No built-in OSC 52 handler. urxvt can add one via a Perl extension.
+            // https://manpages.org/rxvt_reference/7 (XTerm Operating System Commands)
+            // https://github.com/exg/rxvt-unicode/blob/master/src/command.C#L3270
+            // https://unix.stackexchange.com/a/629485
             osc52: false,
             // No built-in OSC 9 messages. In rxvt-unicode OSC 777 dispatches
             // to Perl extensions, so notifications need a separately installed
