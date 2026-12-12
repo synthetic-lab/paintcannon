@@ -233,7 +233,7 @@ mod tests {
                 .with_platform(ClientPlatform::Linux)
                 .capabilities();
             assert!(capabilities.osc52);
-            assert!(!capabilities.use_local_clipboard());
+            assert!(capabilities.local);
             assert!(capabilities.notifications.osc9);
             assert!(capabilities.notifications.osc777);
             assert!(capabilities.supports_apc);
