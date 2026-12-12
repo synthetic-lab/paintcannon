@@ -57,6 +57,7 @@ struct Parser {
     events: VecDeque<Event>,
     kitty: Option<bool>,
     device_attributes_received: bool,
+    osc52_advertised: bool,
 }
 
 impl Parser {
@@ -203,6 +204,7 @@ impl Parser {
                     }
                     self.kitty.get_or_insert(false);
                     self.device_attributes_received = true;
+                    self.osc52_advertised |= advertises_osc52(&self.sequence[3..len - 1]);
                     self.sequence.clear();
                     continue;
                 }
@@ -237,6 +239,17 @@ impl Parser {
     }
 }
 
+// DA1's first parameter is the terminal class; only later parameters are features.
+// https://github.com/contour-terminal/vt-extensions/blob/master/clipboard-extension.md
+fn advertises_osc52(attributes: &[u8]) -> bool {
+    let mut fields = attributes.split(|byte| *byte == b';');
+    let Some(class) = fields.next() else {
+        return false;
+    };
+    let numeric = |field: &[u8]| !field.is_empty() && field.iter().all(u8::is_ascii_digit);
+    numeric(class) && fields.clone().all(numeric) && fields.any(|field| field == b"52")
+}
+
 pub(crate) struct InputReader {
     file: File,
     parser: Parser,
@@ -245,6 +258,10 @@ pub(crate) struct InputReader {
 }
 
 impl InputReader {
+    pub(crate) fn take_osc52_advertisement(&mut self) -> bool {
+        std::mem::take(&mut self.parser.osc52_advertised)
+    }
+
     pub(crate) fn take_device_attributes_reply(&mut self) -> bool {
         std::mem::take(&mut self.parser.device_attributes_received)
     }
@@ -500,6 +517,34 @@ mod tests {
         );
         assert_eq!(parser.events.len(), 1);
         assert!(matches!(parser.events[0], Event::Paste(_)));
+    }
+
+    #[test]
+    fn osc52_advertisement_is_parsed_from_da1_only_and_does_not_consume_keys() {
+        for reply in [
+            b"\x1b[?52c".as_slice(),
+            b"\x1b[?64;152c",
+            b"\x1b[?64;52;c",
+            b"\x1b[200~\x1b[?64;52c\x1b[201~",
+        ] {
+            let mut parser = Parser::default();
+            let now = Instant::now();
+            parser.feed(reply, now);
+            assert!(!parser.osc52_advertised, "{reply:?}");
+        }
+        let mut parser = Parser::default();
+        let now = Instant::now();
+        parser.feed(b"a\x1b[?64;22;5", now);
+        assert!(!parser.osc52_advertised);
+        parser.feed(b"2;28cb", now);
+        assert!(parser.osc52_advertised);
+        assert_eq!(
+            parser.events,
+            [
+                Event::Key(KeyCode::Char('a').into()),
+                Event::Key(KeyCode::Char('b').into())
+            ]
+        );
     }
 
     #[test]

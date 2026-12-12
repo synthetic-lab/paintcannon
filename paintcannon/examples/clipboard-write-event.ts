@@ -74,7 +74,7 @@ let toastTimer: NodeJS.Timeout | undefined;
 function showToast(text: string, success: boolean) {
   toastText.nodeValue = success
     ? `copied: ${text.length > 16 ? `${text.slice(0, 13)}...` : text}`
-    : "copy sent to terminal";
+    : "copy failed";
   toast.style.opacity = "1";
   toast.style.backgroundColor = success ? "green" : "yellow";
   clearTimeout(toastTimer);

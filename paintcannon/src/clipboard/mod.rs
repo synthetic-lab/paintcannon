@@ -1,5 +1,6 @@
 //! Rich clipboard reads are only initiated by a user's terminal paste event.
 //! No clipboard polling, arbitrary reads, or terminal-name heuristics.
+pub(crate) mod local;
 pub(crate) mod protocol;
 mod support;
 mod tmux;

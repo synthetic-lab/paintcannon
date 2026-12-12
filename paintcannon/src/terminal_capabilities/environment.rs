@@ -125,6 +125,7 @@ impl Environment {
                     .reduce(|a, b| a.intersect(b))
                     .unwrap_or_default(),
                 local: !clients.is_empty() && clients.iter().all(|client| client.local),
+                osc52: !clients.is_empty() && clients.iter().all(|client| client.osc52),
                 supports_apc: !clients.is_empty()
                     && clients.iter().all(|client| client.supports_apc),
                 osc8: match clients.as_slice() {
@@ -153,6 +154,7 @@ impl Environment {
         {
             return Capabilities {
                 notifications: terminal.capabilities.notifications,
+                osc52: terminal.capabilities.osc52,
                 local: self.client_platform() != ClientPlatform::Unknown,
                 osc8: resolve_hyperlink_support(terminal.capabilities.osc8, self.client_platform()),
                 supports_apc: terminal.capabilities.supports_apc,
@@ -173,6 +175,56 @@ impl Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc52_support_is_independent_of_client_location() {
+        for (program, supported) in [
+            ("ghostty", true),
+            ("terminology", true),
+            ("hyper", false),
+            ("urxvt", false),
+            ("gnome-terminal", false),
+            ("Apple_Terminal", false),
+            ("unknown", false),
+        ] {
+            for remote in [false, true] {
+                let capabilities = Environment::from_pairs(&[
+                    ("TERM_PROGRAM", program),
+                    ("SSH_CONNECTION", if remote { "remote" } else { "" }),
+                ])
+                .with_platform(ClientPlatform::Linux)
+                .capabilities();
+                assert_eq!(capabilities.osc52, supported, "{program}");
+                assert_eq!(capabilities.local, !remote, "{program}");
+            }
+        }
+    }
+
+    #[test]
+    fn tmux_checks_locality_and_osc52_independently_across_all_clients() {
+        let ghostty = Capabilities {
+            local: true,
+            osc52: true,
+            ..Capabilities::default()
+        };
+        let vte = Capabilities {
+            local: true,
+            ..Capabilities::default()
+        };
+        let remote = Capabilities::default();
+        for (clients, support, local) in [
+            (vec![ghostty], true, true),
+            (vec![ghostty, vte], false, true),
+            (vec![vte, remote], false, false),
+            (vec![], false, false),
+        ] {
+            let capabilities = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
+                .with_clients(clients)
+                .capabilities();
+            assert_eq!(capabilities.osc52, support);
+            assert_eq!(capabilities.local, local);
+        }
+    }
 
     #[test]
     fn otty_is_identified_by_term_program_not_generic_term() {
@@ -590,6 +642,7 @@ mod tests {
                         .with_platform(ClientPlatform::Linux)
                         .capabilities(),
                     Capabilities {
+                        osc52: term != "rxvt-unicode-256color",
                         notifications: match term {
                             "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                                 super::super::NotificationProtocols::SIMPLE,
@@ -649,6 +702,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: false,
                     supports_apc: true,
@@ -703,6 +757,7 @@ mod tests {
                 assert_eq!(
                     env.capabilities(),
                     Capabilities {
+                        osc52: marker.0 == "KITTY_WINDOW_ID",
                         notifications: match marker.0 {
                             "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
                             "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
@@ -765,6 +820,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: true,
                     notifications: match term {
                         "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                             super::super::NotificationProtocols::SIMPLE,
@@ -818,6 +874,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: matches!(program, "WezTerm" | "ghostty" | "unrecognized"),
                     notifications: if matches!(program, "WezTerm" | "ghostty" | "unrecognized") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {
@@ -864,6 +921,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: matches!(program, "WezTerm" | "ghostty" | "vscode"),
                     notifications: if matches!(program, "WezTerm" | "ghostty") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {
