@@ -39,15 +39,7 @@ fn write_terminal_reset(out: &mut impl Write, append_newline: bool) -> io::Resul
     Ok(())
 }
 
-pub(crate) fn copy_text_to_clipboard(text: &str, local_fallback: bool) -> bool {
-    if text.is_empty() || !stdout_is_terminal() {
-        return false;
-    }
-
-    if local_fallback && crate::clipboard::local::copy_text(text) {
-        return true;
-    }
-
+pub(crate) fn write_osc52(text: &str) -> bool {
     let payload = base64_encode(text.as_bytes());
     let mut out = io::stdout().lock();
     let written = if inside_tmux() {
@@ -313,9 +305,8 @@ fn query_terminal_size_from<T>(_stream: T) -> Option<TerminalSize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_text_to_clipboard, encode_tmux_passthrough, is_tmux_environment,
-        parse_tmux_pane_active, terminal_color_to_background, write_terminal_reset, Background,
-        Color,
+        encode_tmux_passthrough, is_tmux_environment, parse_tmux_pane_active,
+        terminal_color_to_background, write_terminal_reset, Background, Color,
     };
 
     #[test]
@@ -342,12 +333,6 @@ mod tests {
             terminal_color_to_background(&Color::rgb(u16::MAX, 0x8080, 0)),
             Background::Rgb(255, 128, 0)
         );
-    }
-
-    #[test]
-    fn empty_copy_text_is_skipped() {
-        assert!(!copy_text_to_clipboard("", false));
-        assert!(!copy_text_to_clipboard("", true));
     }
 
     #[test]

@@ -177,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_copy_fallback_requires_a_local_client_without_confirmed_osc52() {
+    fn osc52_support_is_independent_of_client_location() {
         for (program, supported) in [
             ("ghostty", true),
             ("terminology", true),
@@ -195,13 +195,13 @@ mod tests {
                 .with_platform(ClientPlatform::Linux)
                 .capabilities();
                 assert_eq!(capabilities.osc52, supported, "{program}");
-                assert_eq!(capabilities.use_local_clipboard(), !remote && !supported);
+                assert_eq!(capabilities.local, !remote, "{program}");
             }
         }
     }
 
     #[test]
-    fn tmux_copy_uses_outer_clients_and_skips_local_helpers_if_any_client_is_remote() {
+    fn tmux_checks_locality_and_osc52_independently_across_all_clients() {
         let ghostty = Capabilities {
             local: true,
             osc52: true,
@@ -212,8 +212,8 @@ mod tests {
             ..Capabilities::default()
         };
         let remote = Capabilities::default();
-        for (clients, support, local_fallback) in [
-            (vec![ghostty], true, false),
+        for (clients, support, local) in [
+            (vec![ghostty], true, true),
             (vec![ghostty, vte], false, true),
             (vec![vte, remote], false, false),
             (vec![], false, false),
@@ -222,7 +222,7 @@ mod tests {
                 .with_clients(clients)
                 .capabilities();
             assert_eq!(capabilities.osc52, support);
-            assert_eq!(capabilities.use_local_clipboard(), local_fallback);
+            assert_eq!(capabilities.local, local);
         }
     }
 

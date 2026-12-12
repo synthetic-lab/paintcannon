@@ -11,8 +11,8 @@ use super::{
 use crate::event_notification::EventNotification;
 use crate::native_event::{NativeEvent, NativeEventQueue};
 use crate::style::Background;
-use crate::terminal::copy_text_to_clipboard;
-use crate::terminal_capabilities::HyperlinkCapability;
+use crate::terminal::{stdout_is_terminal, write_osc52};
+use crate::terminal_capabilities::{Capabilities, HyperlinkCapability};
 
 pub(crate) struct EngineLoopOptions {
     pub(crate) width: usize,
@@ -33,7 +33,7 @@ pub(super) struct EngineLoopState {
     next_frame: Instant,
     color_profile: TermProfile,
     synchronized: bool,
-    local_clipboard_fallback: bool,
+    capabilities: Capabilities,
     osc52_advertised: bool,
     event_queue: Arc<NativeEventQueue>,
     event_notifier: Arc<dyn EventNotification>,
@@ -49,7 +49,7 @@ impl EngineLoopState {
             next_frame: Instant::now() + frame_interval,
             color_profile: options.color_profile,
             synchronized: options.synchronized,
-            local_clipboard_fallback: false,
+            capabilities: Capabilities::default(),
             osc52_advertised: false,
             event_queue: Arc::clone(&options.event_queue),
             event_notifier: Arc::clone(&options.event_notifier),
@@ -59,6 +59,18 @@ impl EngineLoopState {
     fn set_frame_rate(&mut self, fps: f64) {
         self.frame_interval = frame_interval(fps);
         self.next_frame = Instant::now() + self.frame_interval;
+    }
+
+    fn copy_text_to_clipboard(&self, text: &str) -> bool {
+        if text.is_empty() || !stdout_is_terminal() {
+            return false;
+        }
+
+        // Remote sessions use best-effort OSC 52, never the server's clipboard.
+        if self.capabilities.osc52 || self.osc52_advertised || !self.capabilities.local {
+            return write_osc52(text);
+        }
+        crate::clipboard::local::copy_text(text) || write_osc52(text)
     }
 }
 
@@ -228,16 +240,15 @@ fn apply_command_inner(
             engine.set_transition(node, transitions);
         }
         EngineCommand::SetAnchorHref { node, href } => engine.set_anchor_href(node, href),
-        EngineCommand::SetHyperlinkSupport { support } => {
-            use std::io::IsTerminal;
-            engine.set_hyperlink_support(if io::stdout().is_terminal() {
-                support
-            } else {
-                HyperlinkCapability::Unconfirmed
-            });
-        }
-        EngineCommand::SetLocalClipboardFallback { enabled } => {
-            state.local_clipboard_fallback = enabled;
+        EngineCommand::SetTerminalCapabilities(capabilities) => {
+            if state.capabilities.osc8 != capabilities.osc8 {
+                engine.set_hyperlink_support(if stdout_is_terminal() {
+                    capabilities.osc8
+                } else {
+                    HyperlinkCapability::Unconfirmed
+                });
+            }
+            state.capabilities = capabilities;
         }
         EngineCommand::ConfirmOsc52Support => state.osc52_advertised = true,
         EngineCommand::SetText { node, text } => {
@@ -350,10 +361,7 @@ fn apply_command_inner(
             }
             let action = engine.handle_selection_event(event);
             if let SelectionAction::CopyToClipboard(text) = &action {
-                let success = copy_text_to_clipboard(
-                    text,
-                    state.local_clipboard_fallback && !state.osc52_advertised,
-                );
+                let success = state.copy_text_to_clipboard(text);
                 state
                     .event_queue
                     .push(NativeEvent::clipboard_write(text.clone(), success));
@@ -525,6 +533,15 @@ mod tests {
             event_queue: Arc::new(NativeEventQueue::default()),
             event_notifier: Arc::new(NoopEventNotification),
         }
+    }
+
+    #[test]
+    fn empty_copy_text_is_skipped() {
+        let mut state = EngineLoopState::new(&test_loop_options());
+        state.capabilities.local = true;
+        assert!(!state.copy_text_to_clipboard(""));
+        state.osc52_advertised = true;
+        assert!(!state.copy_text_to_clipboard(""));
     }
 
     #[test]

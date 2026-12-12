@@ -1,4 +1,4 @@
-use super::{environment::Environment, Detection, HyperlinkCapability};
+use super::{environment::Environment, Capabilities, Detection};
 use crate::engine::EngineCommand;
 use crate::event_notification::EventNotification;
 use crate::glyph_detection::{protocol::Request, ProbeReport, SAMPLES};
@@ -53,8 +53,7 @@ impl CapabilityMonitor {
         let thread = thread::spawn(move || {
             let mut published = Published {
                 report: ProbeReport::default(),
-                osc8: HyperlinkCapability::Unconfirmed,
-                local_clipboard_fallback: false,
+                capabilities: Capabilities::default(),
                 commands,
                 events,
                 notifier,
@@ -64,10 +63,7 @@ impl CapabilityMonitor {
                 let deadline = Instant::now() + POLL_INTERVAL;
                 let detection = shared.read().unwrap().clone();
                 let snapshot = detection.environment.get_or_init(&mut environment);
-                let capabilities = snapshot.capabilities();
-                if !published.update_osc8(capabilities.osc8)
-                    || !published.update_clipboard(capabilities.use_local_clipboard())
-                {
+                if !published.update_capabilities(snapshot.capabilities()) {
                     break;
                 }
                 // Known sets needn't wait for unrelated, unrecognized sets. Keep
@@ -132,8 +128,7 @@ impl Drop for CapabilityMonitor {
 
 struct Published {
     report: ProbeReport,
-    osc8: HyperlinkCapability,
-    local_clipboard_fallback: bool,
+    capabilities: Capabilities,
     commands: Sender<EngineCommand>,
     events: Arc<NativeEventQueue>,
     notifier: Arc<dyn EventNotification>,
@@ -141,25 +136,14 @@ struct Published {
 }
 
 impl Published {
-    fn update_clipboard(&mut self, enabled: bool) -> bool {
-        if self.local_clipboard_fallback != enabled {
+    fn update_capabilities(&mut self, capabilities: Capabilities) -> bool {
+        if self.capabilities != capabilities {
             select! {
                 recv(self.stopping) -> _ => return false,
-                send(self.commands, EngineCommand::SetLocalClipboardFallback { enabled }) -> result =>
+                send(self.commands, EngineCommand::SetTerminalCapabilities(capabilities)) -> result =>
                     if result.is_err() { return false; },
             }
-            self.local_clipboard_fallback = enabled;
-        }
-        true
-    }
-    fn update_osc8(&mut self, support: HyperlinkCapability) -> bool {
-        if self.osc8 != support {
-            select! {
-                recv(self.stopping) -> _ => return false,
-                send(self.commands, EngineCommand::SetHyperlinkSupport { support }) -> result =>
-                    if result.is_err() { return false; },
-            }
-            self.osc8 = support;
+            self.capabilities = capabilities;
         }
         true
     }
@@ -214,6 +198,7 @@ impl Published {
 mod tests {
     use super::*;
     use crate::glyph_detection::{NerdFontSet, NerdFontSupport};
+    use crate::terminal_capabilities::HyperlinkCapability;
     use crossbeam_channel::{never, unbounded};
 
     struct Notify(Sender<()>);
@@ -224,60 +209,49 @@ mod tests {
     }
 
     #[test]
-    fn osc8_changes_update_the_engine_without_becoming_font_events() {
+    fn terminal_capability_changes_update_the_engine_without_becoming_font_events() {
         let (commands, rx) = unbounded();
         let (wake, wakes) = unbounded();
         let events = Arc::new(NativeEventQueue::default());
         let mut published = Published {
             report: ProbeReport::default(),
-            osc8: HyperlinkCapability::Unconfirmed,
-            local_clipboard_fallback: false,
+            capabilities: Capabilities::default(),
             commands,
             events: events.clone(),
             notifier: Arc::new(Notify(wake)),
             stopping: never(),
         };
-        assert!(published.update_osc8(HyperlinkCapability::Confirmed {
-            open_hint: "Shift-Click to open"
-        }));
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            EngineCommand::SetHyperlinkSupport {
-                support: HyperlinkCapability::Confirmed {
-                    open_hint: "Shift-Click to open"
-                }
-            }
-        ));
-        assert!(published.update_osc8(HyperlinkCapability::Confirmed {
-            open_hint: "Shift-Click to open"
-        }));
-        assert!(rx.is_empty());
-        // Still OSC 8 capable, but a different attached terminal needs new instructions.
-        assert!(published.update_osc8(HyperlinkCapability::Confirmed {
-            open_hint: "Cmd-Shift-Click to open"
-        }));
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            EngineCommand::SetHyperlinkSupport {
-                support: HyperlinkCapability::Confirmed {
-                    open_hint: "Cmd-Shift-Click to open"
-                }
-            }
-        ));
-        assert!(published.update_osc8(HyperlinkCapability::ConfirmedButUnhintable));
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            EngineCommand::SetHyperlinkSupport {
-                support: HyperlinkCapability::ConfirmedButUnhintable
-            }
-        ));
-        assert!(published.update_osc8(HyperlinkCapability::Unconfirmed));
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            EngineCommand::SetHyperlinkSupport {
-                support: HyperlinkCapability::Unconfirmed
-            }
-        ));
+        let local = Capabilities {
+            local: true,
+            ..Capabilities::default()
+        };
+        let mut check = |expected| {
+            assert!(published.update_capabilities(expected));
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                EngineCommand::SetTerminalCapabilities(actual) if actual == expected
+            ));
+            assert!(published.update_capabilities(expected));
+            assert!(rx.is_empty());
+        };
+        check(local);
+        check(Capabilities {
+            osc52: true,
+            ..local
+        });
+        check(local);
+        for osc8 in [
+            HyperlinkCapability::Confirmed {
+                open_hint: "Shift-Click to open",
+            },
+            HyperlinkCapability::Confirmed {
+                open_hint: "Cmd-Shift-Click to open",
+            },
+            HyperlinkCapability::ConfirmedButUnhintable,
+            HyperlinkCapability::Unconfirmed,
+        ] {
+            check(Capabilities { osc8, ..local });
+        }
         assert!(events.drain().is_empty());
         assert!(wakes.is_empty());
     }
@@ -289,8 +263,7 @@ mod tests {
         let events = Arc::new(NativeEventQueue::default());
         let mut published = Published {
             report: ProbeReport::default(),
-            osc8: HyperlinkCapability::Unconfirmed,
-            local_clipboard_fallback: false,
+            capabilities: Capabilities::default(),
             commands,
             events: events.clone(),
             notifier: Arc::new(Notify(wake)),
@@ -384,9 +357,9 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let command = rx.recv_deadline(deadline).unwrap();
-                if let EngineCommand::SetHyperlinkSupport { support } = command {
+                if let EngineCommand::SetTerminalCapabilities(capabilities) = command {
                     assert_eq!(
-                        support,
+                        capabilities.osc8,
                         HyperlinkCapability::Confirmed {
                             open_hint: expected
                         }
@@ -468,12 +441,12 @@ mod tests {
             }),
             None,
         ] {
-            // OSC 8 changes notify us that the new environment is published.
+            // Wait for the new environment to be published.
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if matches!(
                     rx.recv_deadline(deadline).unwrap(),
-                    EngineCommand::SetHyperlinkSupport { .. }
+                    EngineCommand::SetTerminalCapabilities(_)
                 ) {
                     break;
                 }

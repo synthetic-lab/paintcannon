@@ -25,12 +25,6 @@ pub(crate) struct Capabilities {
     pub(crate) symbols_for_legacy_computing: bool,
 }
 
-impl Capabilities {
-    pub(super) fn use_local_clipboard(self) -> bool {
-        self.local && !self.osc52
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NotificationProtocols {
     pub(crate) osc9: bool,
