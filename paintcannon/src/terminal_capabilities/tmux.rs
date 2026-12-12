@@ -197,7 +197,7 @@ mod tests {
         let local = client("%1 ", "xterm-ghostty", "");
         let expected = match ClientPlatform::local() {
             ClientPlatform::MacOs => "Cmd-Shift-Click to open",
-            ClientPlatform::Linux => "Ctrl-Shift-Click to open",
+            ClientPlatform::Linux(_) => "Ctrl-Shift-Click to open",
             ClientPlatform::Unknown => "Ctrl-Shift-Click to open (Cmd-Shift-Click on macOS)",
         };
         assert_eq!(
