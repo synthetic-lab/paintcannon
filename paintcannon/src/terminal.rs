@@ -1,13 +1,8 @@
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::Command;
-#[cfg(target_os = "macos")]
-use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
-
-#[cfg(any(target_os = "macos", test))]
-use std::ffi::OsStr;
 
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -44,13 +39,12 @@ fn write_terminal_reset(out: &mut impl Write, append_newline: bool) -> io::Resul
     Ok(())
 }
 
-pub(crate) fn copy_text_to_clipboard(text: &str) -> bool {
+pub(crate) fn copy_text_to_clipboard(text: &str, local_fallback: bool) -> bool {
     if text.is_empty() || !stdout_is_terminal() {
         return false;
     }
 
-    #[cfg(target_os = "macos")]
-    if should_use_pbcopy() && copy_text_with_pbcopy(text).is_ok() {
+    if local_fallback && crate::clipboard::local::copy_text(text) {
         return true;
     }
 
@@ -62,45 +56,6 @@ pub(crate) fn copy_text_to_clipboard(text: &str) -> bool {
         write!(out, "\x1b]52;c;{payload}\x07").is_ok()
     };
     written && out.flush().is_ok()
-}
-
-#[cfg(target_os = "macos")]
-fn should_use_pbcopy() -> bool {
-    is_local_apple_terminal(
-        env::var_os("TERM_PROGRAM").as_deref(),
-        ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-            .iter()
-            .any(|name| env::var_os(name).is_some()),
-    )
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn is_local_apple_terminal(term_program: Option<&OsStr>, is_ssh: bool) -> bool {
-    term_program == Some(OsStr::new("Apple_Terminal")) && !is_ssh
-}
-
-#[cfg(target_os = "macos")]
-fn copy_text_with_pbcopy(text: &str) -> io::Result<()> {
-    let mut child = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("pbcopy stdin is unavailable"))?;
-    stdin.write_all(text.as_bytes())?;
-    drop(stdin);
-
-    let status = child.wait()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "pbcopy exited with status {status}"
-        )))
-    }
 }
 
 pub(crate) fn stdout_is_terminal() -> bool {
@@ -358,11 +313,10 @@ fn query_terminal_size_from<T>(_stream: T) -> Option<TerminalSize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_text_to_clipboard, encode_tmux_passthrough, is_local_apple_terminal,
-        is_tmux_environment, parse_tmux_pane_active, terminal_color_to_background,
-        write_terminal_reset, Background, Color,
+        copy_text_to_clipboard, encode_tmux_passthrough, is_tmux_environment,
+        parse_tmux_pane_active, terminal_color_to_background, write_terminal_reset, Background,
+        Color,
     };
-    use std::ffi::OsStr;
 
     #[test]
     fn is_tmux_environment_matches_termprofile_environment_signals() {
@@ -392,19 +346,8 @@ mod tests {
 
     #[test]
     fn empty_copy_text_is_skipped() {
-        assert!(!copy_text_to_clipboard(""));
-    }
-
-    #[test]
-    fn pbcopy_is_used_only_for_local_apple_terminal_sessions() {
-        let apple_terminal = Some(OsStr::new("Apple_Terminal"));
-
-        assert!(is_local_apple_terminal(apple_terminal, false));
-        assert!(!is_local_apple_terminal(
-            Some(OsStr::new("iTerm.app")),
-            false
-        ));
-        assert!(!is_local_apple_terminal(apple_terminal, true));
+        assert!(!copy_text_to_clipboard("", false));
+        assert!(!copy_text_to_clipboard("", true));
     }
 
     #[test]

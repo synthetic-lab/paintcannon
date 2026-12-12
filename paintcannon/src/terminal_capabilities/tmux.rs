@@ -334,6 +334,7 @@ mod tests {
             parse_clients(&output, "%1"),
             Some(vec![
                 Capabilities {
+                    osc52: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: true,
                     osc8: HyperlinkCapability::Confirmed {
@@ -344,6 +345,7 @@ mod tests {
                     symbols_for_legacy_computing: true
                 },
                 Capabilities {
+                    osc52: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: true,
                     osc8: HyperlinkCapability::Confirmed {
@@ -404,6 +406,7 @@ mod tests {
             ("COLORTERM", "truecolor", None, false, false),
         ] {
             let expected = Capabilities {
+                osc52: matches!(name, "KITTY_WINDOW_ID" | "WT_SESSION"),
                 notifications: match name {
                     "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
                     "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
@@ -472,6 +475,7 @@ mod tests {
             assert_eq!(
                 parse_clients(&output, "%1"),
                 Some(vec![Capabilities {
+                    osc52: supports_apc,
                     notifications: if report.starts_with("WezTerm ")
                         || report.starts_with("ghostty ")
                         || report.starts_with("foot(")

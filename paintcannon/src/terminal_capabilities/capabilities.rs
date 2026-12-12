@@ -15,12 +15,20 @@ pub(crate) enum HyperlinkCapability {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Capabilities {
     pub(crate) osc8: HyperlinkCapability,
+    /// Clipboard writes are expected to work with the terminal's default settings.
+    pub(crate) osc52: bool,
     pub(crate) notifications: NotificationProtocols,
     /// Local desktop commands must never target an SSH server's desktop.
     pub(crate) local: bool,
     pub(crate) supports_apc: bool,
     pub(crate) nerd_font: bool,
     pub(crate) symbols_for_legacy_computing: bool,
+}
+
+impl Capabilities {
+    pub(super) fn use_local_clipboard(self) -> bool {
+        self.local && !self.osc52
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

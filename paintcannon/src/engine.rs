@@ -373,6 +373,10 @@ pub(crate) enum EngineCommand {
     SetHyperlinkSupport {
         support: HyperlinkCapability,
     },
+    SetLocalClipboardFallback {
+        enabled: bool,
+    },
+    ConfirmOsc52Support,
     SetText {
         node: DomId,
         text: String,

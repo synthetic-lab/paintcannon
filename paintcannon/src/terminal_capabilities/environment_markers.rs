@@ -8,6 +8,7 @@ pub(super) struct EnvironmentMarker {
 
 const LEGACY_SYMBOLS: Capabilities = Capabilities {
     osc8: HyperlinkCapability::Unconfirmed,
+    osc52: false,
     notifications: super::NotificationProtocols::NONE,
     local: false,
     supports_apc: true,
@@ -26,6 +27,7 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
         name: "KITTY_WINDOW_ID",
         detect: |value| {
             (!value.is_empty()).then_some(Capabilities {
+                osc52: true,
                 notifications: super::NotificationProtocols::SIMPLE,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Shift-Click to open",
@@ -38,6 +40,7 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
         name: "WT_SESSION",
         detect: |value| {
             (!value.is_empty()).then_some(Capabilities {
+                osc52: true,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Click to open",
                 },

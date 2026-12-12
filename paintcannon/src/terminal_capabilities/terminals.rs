@@ -19,6 +19,7 @@ pub(super) enum HyperlinkSupport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TerminalCapabilities {
     pub(super) osc8: HyperlinkSupport,
+    pub(super) osc52: bool,
     pub(super) notifications: NotificationProtocols,
     pub(super) supports_apc: bool,
     pub(super) nerd_font: bool,
@@ -39,6 +40,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["otty"],
         capabilities: TerminalCapabilities {
+            // OSC 52 is opt-in: https://docs.otty.sh/vt/external-protocols
+            osc52: false,
             // OSC 9 (body) and 777 (title/body) both create desktop notifications.
             // Shell-controlled notifications default to enabled. OSC 99 is queried.
             // https://docs.otty.sh/terminal-features/notifications
@@ -65,6 +68,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["domterm"],
         term_program: &["domterm"],
         capabilities: TerminalCapabilities {
+            // https://github.com/PerBothner/DomTerm/blob/master/hlib/domterm-parser.js (case 52)
+            osc52: true,
             // No OSC 9 notification handler; OSC 777 is explicitly ignored.
             // https://github.com/PerBothner/DomTerm/blob/master/hlib/domterm-parser.js (handleOperatingSystemControl)
             notifications: NotificationProtocols::NONE,
@@ -88,6 +93,9 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["hterm"],
         capabilities: TerminalCapabilities {
+            // enableClipboardWrite defaults to true:
+            // https://github.com/chromium/hterm/blob/master/js/hterm_vt.js
+            osc52: true,
             // OSC 9 and OSC 777;notify both call hterm.notify (browser permissions apply).
             // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js
             notifications: NotificationProtocols::SIMPLE,
@@ -110,6 +118,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["hyper"],
         capabilities: TerminalCapabilities {
+            // Do not assume the xterm.js clipboard addon is installed.
+            osc52: false,
             // No built-in OSC 9/777 notification handler in Hyper's xterm.js setup;
             // notification plugins are not evidence of support in a stock install.
             // https://github.com/vercel/hyper/blob/canary/lib/components/term.tsx
@@ -133,6 +143,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["mintty"],
         capabilities: TerminalCapabilities {
+            // AllowSetSelection defaults to off: https://mintty.github.io/mintty.1.html
+            osc52: false,
             // OSC 9 only handles ConEmu-style taskbar progress (9;4), not messages;
             // do_cmd has no OSC 777 notification handler.
             // https://github.com/mintty/mintty/blob/master/src/termout.c (do_cmd)
@@ -153,6 +165,7 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["terminology"],
         capabilities: TerminalCapabilities {
+            osc52: false,
             // OSC 777;notify is implemented; OSC 9 messages are not. The
             // notification_escapes setting defaults to true (config.c).
             // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c (_handle_xterm_777_command)
@@ -174,6 +187,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["secure shellfish"],
         capabilities: TerminalCapabilities {
+            // https://secureshellfish.app/help/terminal
+            osc52: true,
             // Documents OSC 777 for remote scripts to post local notifications;
             // OSC 9 message support is not documented.
             // https://secureshellfish.app/help/terminal
@@ -195,6 +210,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["absolutetelnet"],
         capabilities: TerminalCapabilities {
+            // Added in 14.02: https://www.celestialsoftware.net/version-history/
+            osc52: true,
             // OSC 9 and OSC 777 notifications were added in 14.03 (2026-08-20).
             // Older releases lack these formats; OSC 99 is always queried.
             // https://www.celestialsoftware.net/version-history/
@@ -216,6 +233,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["windows_terminal", "windowsterminal"],
         capabilities: TerminalCapabilities {
+            // https://github.com/microsoft/terminal/blob/main/src/terminal/adapter/adaptDispatch.cpp (SetClipboard)
+            osc52: true,
             // OSC 9 handles ConEmu progress/cwd, not desktop messages. OSC 777
             // arrives in 1.26 Preview but requires compatibility.allowOSC777,
             // which defaults to false, so it is not a reliable fallback.
@@ -239,6 +258,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["xterm-ghostty"],
         term_program: &["ghostty"],
         capabilities: TerminalCapabilities {
+            // https://ghostty.org/docs/config/reference#clipboard-write
+            osc52: true,
             // Both OSC 9 and OSC 777 dispatch show_desktop_notification;
             // delivery can be disabled with desktop-notifications=false.
             // https://github.com/ghostty-org/ghostty/blob/main/src/terminal/osc.zig
@@ -268,6 +289,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["wezterm"],
         term_program: &["wezterm"],
         capabilities: TerminalCapabilities {
+            // https://wezterm.org/escape-sequences.html#operating-system-command-sequences
+            osc52: true,
             // Documents OSC 9 toast messages and OSC 777;notify title/body toasts.
             // https://wezterm.org/escape-sequences.html
             notifications: NotificationProtocols::SIMPLE,
@@ -290,6 +313,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["rio"],
         term_program: &["rio"],
         capabilities: TerminalCapabilities {
+            // https://rioterm.com/docs/escape-sequence-support
+            osc52: true,
             // Documents both OSC 9 desktop messages and OSC 777;notify.
             // OSC 9;4 progress reporting is a separate supported subcommand.
             // https://rioterm.com/docs/escape-sequence-support
@@ -318,6 +343,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["xterm-kitty"],
         term_program: &["kitty"],
         capabilities: TerminalCapabilities {
+            // https://sw.kovidgoyal.net/kitty/conf/#opt-kitty.clipboard_control
+            osc52: true,
             // handle_notification_cmd implements both legacy OSC 9 and 777;
             // OSC 99 features are negotiated separately, never assumed here.
             // https://github.com/kovidgoyal/kitty/blob/master/kitty/notifications.py
@@ -339,6 +366,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["alacritty", "alacritty-direct"],
         term_program: &["alacritty"],
         capabilities: TerminalCapabilities {
+            // https://alacritty.org/config-alacritty.html#terminal
+            osc52: true,
             // The ANSI dispatch match has no OSC 9 or 777 notification handler;
             // bell handling is not support for titled desktop messages.
             // https://github.com/alacritty/vte/blob/master/src/ansi.rs (osc_dispatch)
@@ -361,6 +390,8 @@ const TERMINALS: &[Terminal] = &[
         term: &["foot", "foot-extra", "foot-direct"],
         term_program: &["foot"],
         capabilities: TerminalCapabilities {
+            // https://man.archlinux.org/man/foot.ini.5.en#osc52
+            osc52: true,
             // Documents both OSC 9 messages and OSC 777;notify, delivered via
             // foot.ini's notification command. OSC 99 is negotiated separately.
             // https://codeberg.org/dnkl/foot/src/branch/master/doc/foot-ctlseqs.7.scd
@@ -383,6 +414,11 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["konsole"],
         capabilities: TerminalCapabilities {
+            // Newer Konsole implements writes, but the 23.08 series shipped by
+            // Ubuntu 24.04 does not. The name alone cannot distinguish them.
+            // https://github.com/KDE/konsole/blob/master/src/Vt102Emulation.cpp
+            // https://github.com/KDE/konsole/blob/v23.08.5/src/Vt102Emulation.cpp
+            osc52: false,
             // OSC 777;notify creates a KNotification. OSC 9 is for ConEmu
             // progress reporting, not iTerm-style desktop messages.
             // https://github.com/KDE/konsole/blob/master/src/Vt102Emulation.cpp (processSessionAttributeRequest)
@@ -413,6 +449,9 @@ const TERMINALS: &[Terminal] = &[
             "roxterm",
         ],
         capabilities: TerminalCapabilities {
+            // VTE recognizes OSC 52 but does not implement the write handler:
+            // https://github.com/GNOME/vte/blob/master/src/vteseq.cc
+            osc52: false,
             // Upstream VTE has no OSC 9 desktop messages. Its opt-in OSC 777
             // translation only recognizes "Command completed" as shell-postexec,
             // not arbitrary notification titles/bodies. Distribution patches
@@ -467,6 +506,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["xterm.js", "xtermjs"],
         capabilities: TerminalCapabilities {
+            // Requires an optional addon: https://github.com/xtermjs/xterm.js/tree/master/addons/addon-clipboard
+            osc52: false,
             // Core InputHandler registers neither OSC 9 nor 777. An embedding
             // may add handlers, but xterm.js identification alone proves neither.
             // https://github.com/xtermjs/xterm.js/blob/master/src/common/InputHandler.ts
@@ -491,6 +532,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["vscode"],
         capabilities: TerminalCapabilities {
+            // https://code.visualstudio.com/updates/v1_91#_support-for-copy-and-paste-escape-sequence-osc-52
+            osc52: true,
             // Stock xterm.js integration adds no OSC 9/777 desktop-message
             // handler. Shell integration uses OSC 9;9 for cwd, not notifications;
             // third-party notification extensions cannot be assumed installed.
@@ -517,6 +560,7 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["apple_terminal"],
         capabilities: TerminalCapabilities {
+            osc52: false,
             // No documented OSC 9/777 desktop-message support. Apple's alert
             // documentation describes BEL sound/flash/Dock attention instead;
             // leave OSC unconfirmed and allow the local macOS backend.
@@ -536,6 +580,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["iterm.app", "iterm2"],
         capabilities: TerminalCapabilities {
+            // Clipboard access requires a preference: https://iterm2.com/documentation-preferences-general.html#selection
+            osc52: false,
             // Documents OSC 9 for posting a notification; the parser maps 9
             // to ITERM_USER_NOTIFICATION and has no OSC 777 notification entry.
             // https://iterm2.com/documentation-escape-codes.html
@@ -558,6 +604,8 @@ const TERMINALS: &[Terminal] = &[
         term: &[],
         term_program: &["xterm"],
         capabilities: TerminalCapabilities {
+            // SetSelection is disallowed by default: https://invisible-island.net/xterm/manpage/xterm.html
+            osc52: false,
             // XTerm's supported OSC commands include neither 9 nor 777;
             // visual/urgency bells are not titled notification messages.
             // https://github.com/ThomasDickey/xterm-snapshots/blob/master/ctlseqs.txt (Operating System Commands)
@@ -580,6 +628,7 @@ const TERMINALS: &[Terminal] = &[
         ],
         term_program: &["rxvt", "rxvt-unicode", "urxvt"],
         capabilities: TerminalCapabilities {
+            osc52: false,
             // No built-in OSC 9 messages. In rxvt-unicode OSC 777 dispatches
             // to Perl extensions, so notifications need a separately installed
             // and enabled notify extension; the terminal name is insufficient.
@@ -628,6 +677,7 @@ mod tests {
         for terminal in TERMINALS {
             let expected = Capabilities {
                 notifications: terminal.capabilities.notifications,
+                osc52: terminal.capabilities.osc52,
                 local: false,
                 osc8: resolve_hyperlink_support(
                     terminal.capabilities.osc8,

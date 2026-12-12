@@ -54,6 +54,7 @@ impl CapabilityMonitor {
             let mut published = Published {
                 report: ProbeReport::default(),
                 osc8: HyperlinkCapability::Unconfirmed,
+                local_clipboard_fallback: false,
                 commands,
                 events,
                 notifier,
@@ -63,7 +64,10 @@ impl CapabilityMonitor {
                 let deadline = Instant::now() + POLL_INTERVAL;
                 let detection = shared.read().unwrap().clone();
                 let snapshot = detection.environment.get_or_init(&mut environment);
-                if !published.update_osc8(snapshot.capabilities().osc8) {
+                let capabilities = snapshot.capabilities();
+                if !published.update_osc8(capabilities.osc8)
+                    || !published.update_clipboard(capabilities.use_local_clipboard())
+                {
                     break;
                 }
                 // Known sets needn't wait for unrelated, unrecognized sets. Keep
@@ -129,6 +133,7 @@ impl Drop for CapabilityMonitor {
 struct Published {
     report: ProbeReport,
     osc8: HyperlinkCapability,
+    local_clipboard_fallback: bool,
     commands: Sender<EngineCommand>,
     events: Arc<NativeEventQueue>,
     notifier: Arc<dyn EventNotification>,
@@ -136,6 +141,17 @@ struct Published {
 }
 
 impl Published {
+    fn update_clipboard(&mut self, enabled: bool) -> bool {
+        if self.local_clipboard_fallback != enabled {
+            select! {
+                recv(self.stopping) -> _ => return false,
+                send(self.commands, EngineCommand::SetLocalClipboardFallback { enabled }) -> result =>
+                    if result.is_err() { return false; },
+            }
+            self.local_clipboard_fallback = enabled;
+        }
+        true
+    }
     fn update_osc8(&mut self, support: HyperlinkCapability) -> bool {
         if self.osc8 != support {
             select! {
@@ -215,6 +231,7 @@ mod tests {
         let mut published = Published {
             report: ProbeReport::default(),
             osc8: HyperlinkCapability::Unconfirmed,
+            local_clipboard_fallback: false,
             commands,
             events: events.clone(),
             notifier: Arc::new(Notify(wake)),
@@ -273,6 +290,7 @@ mod tests {
         let mut published = Published {
             report: ProbeReport::default(),
             osc8: HyperlinkCapability::Unconfirmed,
+            local_clipboard_fallback: false,
             commands,
             events: events.clone(),
             notifier: Arc::new(Notify(wake)),

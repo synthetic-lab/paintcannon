@@ -33,6 +33,8 @@ pub(super) struct EngineLoopState {
     next_frame: Instant,
     color_profile: TermProfile,
     synchronized: bool,
+    local_clipboard_fallback: bool,
+    osc52_advertised: bool,
     event_queue: Arc<NativeEventQueue>,
     event_notifier: Arc<dyn EventNotification>,
 }
@@ -47,6 +49,8 @@ impl EngineLoopState {
             next_frame: Instant::now() + frame_interval,
             color_profile: options.color_profile,
             synchronized: options.synchronized,
+            local_clipboard_fallback: false,
+            osc52_advertised: false,
             event_queue: Arc::clone(&options.event_queue),
             event_notifier: Arc::clone(&options.event_notifier),
         }
@@ -232,6 +236,10 @@ fn apply_command_inner(
                 HyperlinkCapability::Unconfirmed
             });
         }
+        EngineCommand::SetLocalClipboardFallback { enabled } => {
+            state.local_clipboard_fallback = enabled;
+        }
+        EngineCommand::ConfirmOsc52Support => state.osc52_advertised = true,
         EngineCommand::SetText { node, text } => {
             engine.set_text(node, text);
         }
@@ -342,7 +350,10 @@ fn apply_command_inner(
             }
             let action = engine.handle_selection_event(event);
             if let SelectionAction::CopyToClipboard(text) = &action {
-                let success = copy_text_to_clipboard(text);
+                let success = copy_text_to_clipboard(
+                    text,
+                    state.local_clipboard_fallback && !state.osc52_advertised,
+                );
                 state
                     .event_queue
                     .push(NativeEvent::clipboard_write(text.clone(), success));
