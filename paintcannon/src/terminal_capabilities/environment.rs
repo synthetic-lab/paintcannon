@@ -265,6 +265,26 @@ mod tests {
     }
 
     #[test]
+    fn rex_uses_the_client_clipboard_with_either_terminal_identifier() {
+        for identifier in [("TERM", "xterm-rex"), ("TERM_PROGRAM", "rex")] {
+            let capabilities = Environment::from_pairs(&[identifier])
+                .with_platform(ClientPlatform::Linux)
+                .capabilities();
+            assert!(capabilities.osc52);
+            assert!(capabilities.local);
+            assert!(capabilities.notifications.osc9);
+            assert!(capabilities.notifications.osc777);
+            assert!(capabilities.supports_apc);
+            assert!(capabilities.nerd_font);
+            assert!(capabilities.symbols_for_legacy_computing);
+            assert!(matches!(
+                capabilities.osc8,
+                HyperlinkCapability::Confirmed { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn otty_is_identified_by_term_program_not_generic_term() {
         for program in ["otty", "Otty"] {
             let capabilities = Environment::from_pairs(&[
