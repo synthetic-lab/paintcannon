@@ -1,34 +1,21 @@
-use std::borrow::Cow;
 use std::process::Command;
 use std::time::Duration;
 
 use crate::subprocess::command_with_input_timeout;
 use crate::terminal_capabilities::environment::{ClientPlatform, Compositor, LinuxHost};
 
-const CLIP_EXE: &str = "clip.exe";
-
 pub(crate) fn copy_text(text: &str) -> bool {
-    ClientPlatform::local().try_copy(|program, args| {
+    ClientPlatform::local().try_copy(text, |program, args, input| {
         let mut command = Command::new(program);
         command.args(args);
-        let input = clipboard_input(program, text);
-        command_with_input_timeout(command, &input, Duration::from_millis(500))
+        command_with_input_timeout(command, input, Duration::from_millis(500))
             .is_ok_and(|status| status.is_some_and(|status| status.success()))
     })
 }
 
-fn clipboard_input<'a>(program: &str, text: &'a str) -> Cow<'a, [u8]> {
-    if program == CLIP_EXE {
-        // clip.exe can interpret UTF-8 using the Windows console code page.
-        // https://github.com/microsoft/WSL/issues/11047
-        Cow::Owned(text.encode_utf16().flat_map(u16::to_le_bytes).collect())
-    } else {
-        Cow::Borrowed(text.as_bytes())
-    }
-}
-
 impl ClientPlatform {
-    fn try_copy(self, mut run: impl FnMut(&str, &[&str]) -> bool) -> bool {
+    fn try_copy(self, text: &str, mut execute: impl FnMut(&str, &[&str], &[u8]) -> bool) -> bool {
+        let mut run = |program: &str, args: &[&str]| execute(program, args, text.as_bytes());
         match self {
             Self::MacOs => run("/usr/bin/pbcopy", &[]),
             Self::Linux { compositor, host } => {
@@ -40,7 +27,13 @@ impl ClientPlatform {
                     }
                     Compositor::Headless => false,
                 };
-                copied || (host == LinuxHost::Wsl && run(CLIP_EXE, &[]))
+                if copied || host != LinuxHost::Wsl {
+                    return copied;
+                }
+                // Avoid decoding UTF-8 as the Windows console code page.
+                // https://github.com/microsoft/WSL/issues/11047
+                let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                execute("clip.exe", &[], &utf16)
             }
             Self::Unknown => false,
         }
@@ -67,7 +60,7 @@ mod tests {
         ] {
             let mut attempts = Vec::new();
             assert_eq!(
-                linux(Compositor::X11).try_copy(|program, _| {
+                linux(Compositor::X11).try_copy("text", |program, _, _| {
                     attempts.push(program.to_owned());
                     succeeds == Some(program)
                 }),
@@ -87,7 +80,7 @@ mod tests {
             (ClientPlatform::Unknown, &[]),
         ] {
             let mut attempts = Vec::new();
-            assert!(!platform.try_copy(|program, _| {
+            assert!(!platform.try_copy("text", |program, _, _| {
                 attempts.push(program.to_owned());
                 false
             }));
@@ -110,7 +103,7 @@ mod tests {
                 host: LinuxHost::Wsl,
             };
             let mut attempts = Vec::new();
-            assert!(platform.try_copy(|program, _| {
+            assert!(platform.try_copy("text", |program, _, _| {
                 attempts.push(program.to_owned());
                 program == succeeds
             }));
@@ -121,10 +114,19 @@ mod tests {
     #[test]
     fn wsl_sends_utf16le_only_to_clip_exe() {
         let text = "A\n\u{4e2d}\u{1f600}";
-        assert_eq!(clipboard_input("wl-copy", text), text.as_bytes());
-        assert_eq!(
-            clipboard_input("clip.exe", text).as_ref(),
-            b"A\0\n\0\x2d\x4e\x3d\xd8\x00\xde"
-        );
+        let platform = ClientPlatform::Linux {
+            compositor: Compositor::Wayland,
+            host: LinuxHost::Wsl,
+        };
+        assert!(platform.try_copy(text, |program, args, input| {
+            if program == "wl-copy" {
+                assert_eq!(input, text.as_bytes());
+                return false;
+            }
+            assert_eq!(program, "clip.exe");
+            assert!(args.is_empty());
+            assert_eq!(input, b"A\0\n\0\x2d\x4e\x3d\xd8\x00\xde");
+            true
+        }));
     }
 }
