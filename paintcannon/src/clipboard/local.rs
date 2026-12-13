@@ -15,15 +15,17 @@ pub(crate) fn copy_text(text: &str) -> bool {
 
 impl ClientPlatform {
     fn try_copy(self, text: &str, mut execute: impl FnMut(&str, &[&str], &[u8]) -> bool) -> bool {
-        let mut run = |program: &str, args: &[&str]| execute(program, args, text.as_bytes());
+        let bytes = text.as_bytes();
         match self {
-            Self::MacOs => run("/usr/bin/pbcopy", &[]),
+            Self::MacOs => execute("/usr/bin/pbcopy", &[], bytes),
             Self::Linux { compositor, host } => {
                 let copied = match compositor {
-                    Compositor::Wayland => run("wl-copy", &["--type", "text/plain;charset=utf-8"]),
+                    Compositor::Wayland => {
+                        execute("wl-copy", &["--type", "text/plain;charset=utf-8"], bytes)
+                    }
                     Compositor::X11 => {
-                        run("xclip", &["-selection", "clipboard", "-in"])
-                            || run("xsel", &["--clipboard", "--input"])
+                        execute("xclip", &["-selection", "clipboard", "-in"], bytes)
+                            || execute("xsel", &["--clipboard", "--input"], bytes)
                     }
                     Compositor::Headless => false,
                 };
