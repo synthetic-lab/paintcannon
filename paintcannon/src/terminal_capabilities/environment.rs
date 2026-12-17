@@ -140,19 +140,15 @@ impl Environment {
         self
     }
 
+    pub(crate) fn in_tmux(&self) -> bool {
+        self.clients.is_some()
+    }
+
     pub(crate) fn can_probe_glyphs(&self) -> bool {
         // Even with one client, tmux sends passthrough replies to the active
         // pane, which may change before the glyph or DSR reply arrives.
         // https://github.com/tmux/tmux/issues/3068
-        self.clients.is_none() && self.capabilities().supports_apc
-    }
-
-    pub(crate) fn has_single_terminal(&self) -> bool {
-        // Passthrough replies carry no client identity. One positive reply cannot
-        // prove support in every attached client; no clients cannot answer at all.
-        self.clients
-            .as_ref()
-            .is_none_or(|clients| clients.len() == 1)
+        !self.in_tmux() && self.capabilities().supports_apc
     }
 
     fn get(&self, key: &str) -> &str {
@@ -402,21 +398,16 @@ mod tests {
     }
 
     #[test]
-    fn multiple_clients_keep_common_delivery_protocols_but_cannot_be_probed() {
+    fn multiple_clients_keep_common_delivery_protocols_in_either_order() {
         let otty = Environment::from_pairs(&[("TERM_PROGRAM", "otty")]).capabilities();
         let kitty = Environment::from_pairs(&[("TERM", "xterm-kitty")]).capabilities();
         for clients in [vec![otty, kitty], vec![kitty, otty]] {
             let mixed = Environment::from_pairs(&[]).with_clients(clients);
-            assert!(!mixed.has_single_terminal());
-            assert!(mixed.capabilities().notifications.osc9);
-            assert!(mixed.capabilities().notifications.osc777);
+            assert_eq!(
+                mixed.capabilities().notifications,
+                super::super::NotificationProtocols::OTTY
+            );
         }
-        assert!(!Environment::from_pairs(&[])
-            .with_clients(vec![kitty, kitty])
-            .has_single_terminal());
-        assert!(Environment::from_pairs(&[])
-            .with_clients(vec![otty])
-            .has_single_terminal());
     }
 
     #[test]
@@ -754,10 +745,10 @@ mod tests {
                         osc52: term != "rxvt-unicode-256color",
                         kitty_clipboard_protocol: matches!(term, "xterm-ghostty" | "xterm-kitty"),
                         notifications: match term {
-                            "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
+                            "xterm-ghostty" | "wezterm" | "rio" =>
                                 super::super::NotificationProtocols::SIMPLE,
-                            "foot" | "foot-extra" | "foot-direct" =>
-                                super::super::NotificationProtocols::SIMPLE,
+                            "xterm-kitty" | "foot" | "foot-extra" | "foot-direct" =>
+                                super::super::NotificationProtocols::KITTY,
                             _ => Default::default(),
                         },
                         local: false,
@@ -871,7 +862,7 @@ mod tests {
                         osc52: marker.0 == "KITTY_WINDOW_ID",
                         kitty_clipboard_protocol: marker.0 == "KITTY_WINDOW_ID",
                         notifications: match marker.0 {
-                            "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
+                            "KITTY_WINDOW_ID" => super::super::NotificationProtocols::KITTY,
                             "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
                             _ => Default::default(),
                         },
@@ -935,9 +926,9 @@ mod tests {
                     osc52: true,
                     kitty_clipboard_protocol: matches!(term, "xterm-ghostty" | "xterm-kitty"),
                     notifications: match term {
-                        "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
+                        "xterm-ghostty" | "wezterm" | "rio" =>
                             super::super::NotificationProtocols::SIMPLE,
-                        "foot-direct" => super::super::NotificationProtocols::SIMPLE,
+                        "xterm-kitty" | "foot-direct" => super::super::NotificationProtocols::KITTY,
                         _ => Default::default(),
                     },
                     local: false,

@@ -27,34 +27,55 @@ pub(crate) struct Capabilities {
     pub(crate) symbols_for_legacy_computing: bool,
 }
 
+/// One-way OSC 99 features, ordered so the minimum is the common subset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Osc99 {
+    #[default]
+    Unconfirmed,
+    TitleAndBody,
+    WithControls,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NotificationProtocols {
     pub(crate) osc9: bool,
     pub(crate) osc777: bool,
+    pub(crate) osc99: Osc99,
 }
 
 impl NotificationProtocols {
     pub(crate) const NONE: Self = Self {
         osc9: false,
         osc777: false,
+        osc99: Osc99::Unconfirmed,
     };
     pub(crate) const SIMPLE: Self = Self {
         osc9: true,
         osc777: true,
+        ..Self::NONE
+    };
+    pub(crate) const KITTY: Self = Self {
+        osc99: Osc99::WithControls,
+        ..Self::SIMPLE
+    };
+    pub(crate) const OTTY: Self = Self {
+        osc99: Osc99::TitleAndBody,
+        ..Self::SIMPLE
     };
     pub(crate) const ITERM: Self = Self {
         osc9: true,
-        osc777: false,
+        ..Self::NONE
     };
     pub(crate) const URXVT: Self = Self {
-        osc9: false,
         osc777: true,
+        ..Self::NONE
     };
 
     pub(crate) fn intersect(self, other: Self) -> Self {
         Self {
             osc9: self.osc9 && other.osc9,
             osc777: self.osc777 && other.osc777,
+            osc99: self.osc99.min(other.osc99),
         }
     }
 }

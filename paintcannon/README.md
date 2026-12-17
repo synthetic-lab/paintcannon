@@ -397,7 +397,7 @@ and custom notification icons are not supported.
 
 Rust chooses a backend automatically:
 
-- Rust queries OSC 99 support and uses only the features advertised in the reply,
+- Outside tmux, Rust queries OSC 99 support and uses only the features advertised in the reply,
   including dismissal, body payloads, click/close reports, sound, and expiry.
   This works for unknown terminals too; a terminal name alone never enables OSC 99.
   Missing replies fall back to OSC 777 or OSC 9 using the terminal capability table,
@@ -410,10 +410,14 @@ Rust chooses a backend automatically:
   deadline bounds waiting for an unresponsive terminal. Concurrent callers share
   results, cached per environment snapshot and refreshed every two seconds.
   Queries are lazy: idle applications do not continually probe notifications.
-- Inside tmux, the query and heartbeat both use passthrough to reach the outer
-  terminal. With multiple attached clients, OSC 99 is disabled because replies
-  do not identify which client answered. OSC 777/9 must be supported by every
-  attached client. Client changes are included in the shared capability refresh.
+- Inside tmux, PaintCannon never sends the OSC 99 query or its heartbeat, or
+  requests click or dismissal reports. [tmux cannot reliably route passthrough
+  replies to the original pane](https://github.com/tmux/tmux/issues/3068).
+  Instead it uses the features common to all attached clients. [Kitty](https://sw.kovidgoyal.net/kitty/desktop-notifications/)
+  and [foot](https://man.archlinux.org/man/foot-ctlseqs.7.en) support OSC 99
+  delivery, dismissal, sound, and expiry controls. [Otty](https://docs.otty.sh/vt/osc/osc-99)
+  supports title and body only. If any client lacks known OSC 99 support,
+  PaintCannon tries a shared OSC 777 or OSC 9 backend, then local commands.
 - Otherwise, local macOS sessions use `osascript`; local Linux desktops use
   `notify-send` over the session D-Bus, on both Wayland and X11. The commands must
   be available in `PATH`. Calls run off the rendering thread with a bounded timeout.
@@ -423,14 +427,14 @@ Rust chooses a backend automatically:
 
 Terminal protocols cannot provide all browser lifecycle guarantees. `show` means
 the request was handed to the backend, not that the OS displayed it. Clicks and
-desktop-dismissal events are available with OSC 99 when the terminal reports
+desktop-dismissal events are available outside tmux with OSC 99 when the terminal reports
 them; OSC 9/777 and the command fallbacks cannot report those events. Notifications
 do not automatically focus the application when clicked.
 
 Nonempty `tag` values replace the previous notification handle. Replacement of
 the actual desktop banner is supported by OSC 99 and `notify-send`; other backends
-may show another banner. `close()` dismisses notifications when the OSC 99 reply
-advertises the `close` payload, or on Linux command backends when `gdbus` is
+may show another banner. `close()` dismisses notifications when the OSC 99 backend
+supports the `close` payload, or on Linux command backends when `gdbus` is
 available. Elsewhere it releases the handle without being able to dismiss the
 banner. `silent` and `requireInteraction` are best-effort when advertised by OSC 99
 or on Linux; other backends cannot express them. Stopping PaintCannon releases
@@ -445,11 +449,11 @@ closeButton.addEventListener("click", () => notification.close());
 ```
 
 This queries the currently selected backend; it returns `false` after `pc.stop()`.
-For OSC 99, dismissal support comes from the actual reply, not terminal identity
-or the separate close-event reporting flag. OS and terminal policy can still
+For OSC 99, dismissal support comes from the terminal reply outside tmux and
+the shared capability table inside tmux. OS and terminal policy can still
 prevent a supported operation from taking effect.
 
-[Otty](https://docs.otty.sh/vt/osc/osc-99) currently replies with a bare `ok`
+Outside tmux, [Otty](https://docs.otty.sh/vt/osc/osc-99) currently replies with a bare `ok`
 acknowledgement instead of a feature list. PaintCannon enables basic delivery and
 tag replacement, combining title and body into the title payload. It does not
 infer optional features from that acknowledgement, so `supportsClose()` returns

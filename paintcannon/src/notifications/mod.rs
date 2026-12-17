@@ -80,9 +80,6 @@ fn choose_backend(
 fn backend(detection: &Detection) -> Option<Backend> {
     let caps = detection.environment().capabilities();
     let tty = io::stdout().is_terminal();
-    if tty && std::env::var_os("TMUX").is_some() {
-        crate::terminal::allow_tmux_passthrough();
-    }
     choose_backend(
         caps,
         tty,
@@ -389,11 +386,8 @@ mod tests {
             ("urxvt", false, false),
         ] {
             let capabilities = Environment::from_pairs(&[("TERM_PROGRAM", program)]).capabilities();
-            assert_eq!(
-                capabilities.notifications,
-                NotificationProtocols { osc9, osc777 },
-                "{program}"
-            );
+            assert_eq!(capabilities.notifications.osc9, osc9, "{program}");
+            assert_eq!(capabilities.notifications.osc777, osc777, "{program}");
             let expected = if osc777 {
                 Some(Backend::Osc(Protocol::Osc777))
             } else if osc9 {
