@@ -268,7 +268,7 @@ mod tests {
     fn rex_uses_the_client_clipboard_with_either_terminal_identifier() {
         for identifier in [("TERM", "xterm-rex"), ("TERM_PROGRAM", "rex")] {
             let capabilities = Environment::from_pairs(&[identifier])
-                .with_platform(ClientPlatform::Linux)
+                .with_platform(ClientPlatform::Linux(Compositor::Headless))
                 .capabilities();
             assert!(capabilities.osc52);
             assert!(capabilities.local);
