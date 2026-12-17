@@ -279,10 +279,12 @@ pc.addEventListener("clipboardWrite", event => {
 PaintCannon prefers OSC 52 when the terminal is known to support it or advertises it in its
 primary device attributes. In tmux, PaintCannon checks the attached outer terminals instead of
 trusting a device-attributes reply from the multiplexer. When support is unconfirmed on a
-local connection, it tries `wl-copy` on Wayland (including sessions with XWayland), `xclip` then `xsel` on X11,
-or `pbcopy` on macOS. These commands are optional; on Ubuntu, `wl-copy` is provided by
-`wl-clipboard`. If no local helper succeeds, or the connection is over SSH, PaintCannon sends
-OSC 52 on a best-effort basis.
+local connection, it tries `wl-copy` on Wayland (including sessions with XWayland), `xclip`
+then `xsel` on X11, or `pbcopy` on macOS. In [WSL](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop)
+(`WSL_INTEROP` or `WSL_DISTRO_NAME` is set), it tries `clip.exe` if the display's helpers
+fail or there is no graphical display. These commands are optional; on Ubuntu, `wl-copy`
+is provided by `wl-clipboard`. If no local helper succeeds, or the connection is over SSH,
+PaintCannon sends OSC 52 on a best-effort basis.
 
 For OSC 52 terminal copies, `success` confirms that the escape sequence was written and flushed;
 it cannot confirm that the terminal accepted the request or changed the system clipboard.

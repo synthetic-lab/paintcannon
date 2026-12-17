@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn polling_publishes_hint_changes_even_when_osc8_and_fonts_stay_supported() {
-        use super::super::environment::{ClientPlatform, Compositor};
+        use super::super::environment::{ClientPlatform, Compositor, LinuxHost};
         let (commands, rx) = unbounded();
         let (wake, _wakes) = unbounded();
         let events = Arc::new(NativeEventQueue::default());
@@ -346,7 +346,10 @@ mod tests {
                     vec![("TERM_PROGRAM", "ghostty"), ("SSH_CONNECTION", "remote")]
                 };
                 Environment::from_pairs(&[]).with_clients(vec![Environment::from_pairs(&pairs)
-                    .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                    .with_platform(ClientPlatform::Linux {
+                        compositor: Compositor::Headless,
+                        host: LinuxHost::Native,
+                    })
                     .capabilities()])
             },
         );

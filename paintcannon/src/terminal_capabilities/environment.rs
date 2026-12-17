@@ -13,7 +13,16 @@ pub(crate) enum ClientPlatform {
     #[default]
     Unknown,
     MacOs,
-    Linux(Compositor),
+    Linux {
+        compositor: Compositor,
+        host: LinuxHost,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxHost {
+    Native,
+    Wsl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,26 +39,28 @@ impl ClientPlatform {
             if cfg!(target_os = "macos") {
                 Self::MacOs
             } else if cfg!(target_os = "linux") {
-                Self::Linux(Compositor::detect(|name| {
-                    std::env::var_os(name).is_some_and(|value| !value.is_empty())
-                }))
+                Self::linux(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
             } else {
                 Self::Unknown
             }
         })
     }
-}
 
-impl Compositor {
-    fn detect(has_env: impl Fn(&str) -> bool) -> Self {
+    fn linux(has_env: impl Fn(&str) -> bool) -> Self {
         // XWayland can also set DISPLAY in a Wayland session.
-        if has_env("WAYLAND_DISPLAY") {
-            Self::Wayland
+        let compositor = if has_env("WAYLAND_DISPLAY") {
+            Compositor::Wayland
         } else if has_env("DISPLAY") {
-            Self::X11
+            Compositor::X11
         } else {
-            Self::Headless
-        }
+            Compositor::Headless
+        };
+        let host = if has_env("WSL_INTEROP") || has_env("WSL_DISTRO_NAME") {
+            LinuxHost::Wsl
+        } else {
+            LinuxHost::Native
+        };
+        Self::Linux { compositor, host }
     }
 }
 
@@ -61,7 +72,7 @@ pub(super) fn resolve_hyperlink_support(
         (HyperlinkSupport::Unconfirmed, _) => return HyperlinkCapability::Unconfirmed,
         (HyperlinkSupport::Supported { open_hint }, _) => open_hint,
         (HyperlinkSupport::PlatformSpecific { macos, .. }, ClientPlatform::MacOs) => macos,
-        (HyperlinkSupport::PlatformSpecific { linux, .. }, ClientPlatform::Linux(_)) => linux,
+        (HyperlinkSupport::PlatformSpecific { linux, .. }, ClientPlatform::Linux { .. }) => linux,
         (HyperlinkSupport::PlatformSpecific { unknown, .. }, ClientPlatform::Unknown) => unknown,
     };
     HyperlinkCapability::Confirmed { open_hint }
@@ -202,15 +213,38 @@ impl Environment {
 mod tests {
     use super::*;
 
+    const LINUX: ClientPlatform = ClientPlatform::Linux {
+        compositor: Compositor::Headless,
+        host: LinuxHost::Native,
+    };
+
     #[test]
-    fn linux_selects_one_display_server_preferring_wayland_over_xwayland() {
-        for (env, expected) in [
-            (&["WAYLAND_DISPLAY", "DISPLAY"][..], Compositor::Wayland),
-            (&["WAYLAND_DISPLAY"], Compositor::Wayland),
-            (&["DISPLAY"], Compositor::X11),
-            (&[], Compositor::Headless),
+    fn linux_detects_wsl_independently_of_the_compositor() {
+        for (env, compositor, host) in [
+            (
+                &["WAYLAND_DISPLAY", "DISPLAY"][..],
+                Compositor::Wayland,
+                LinuxHost::Native,
+            ),
+            (&["WAYLAND_DISPLAY"], Compositor::Wayland, LinuxHost::Native),
+            (&["DISPLAY"], Compositor::X11, LinuxHost::Native),
+            (&[], Compositor::Headless, LinuxHost::Native),
+            (&["WSL_INTEROP"], Compositor::Headless, LinuxHost::Wsl),
+            (
+                &["WSL_DISTRO_NAME", "DISPLAY"],
+                Compositor::X11,
+                LinuxHost::Wsl,
+            ),
+            (
+                &["WSL_INTEROP", "DISPLAY", "WAYLAND_DISPLAY"],
+                Compositor::Wayland,
+                LinuxHost::Wsl,
+            ),
         ] {
-            assert_eq!(Compositor::detect(|name| env.contains(&name)), expected);
+            assert_eq!(
+                ClientPlatform::linux(|name| env.contains(&name)),
+                ClientPlatform::Linux { compositor, host }
+            );
         }
     }
 
@@ -230,7 +264,7 @@ mod tests {
                     ("TERM_PROGRAM", program),
                     ("SSH_CONNECTION", if remote { "remote" } else { "" }),
                 ])
-                .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                .with_platform(LINUX)
                 .capabilities();
                 assert_eq!(capabilities.osc52, supported, "{program}");
                 assert_eq!(capabilities.local, !remote, "{program}");
@@ -268,7 +302,7 @@ mod tests {
     fn rex_uses_the_client_clipboard_with_either_terminal_identifier() {
         for identifier in [("TERM", "xterm-rex"), ("TERM_PROGRAM", "rex")] {
             let capabilities = Environment::from_pairs(&[identifier])
-                .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                .with_platform(LINUX)
                 .capabilities();
             assert!(capabilities.osc52);
             assert!(capabilities.local);
@@ -292,7 +326,7 @@ mod tests {
                 ("TERM_PROGRAM", program),
                 ("SSH_CONNECTION", "remote client"),
             ])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .capabilities();
             assert!(capabilities.notifications.osc777);
             assert!(capabilities.notifications.osc9);
@@ -367,10 +401,10 @@ mod tests {
     #[test]
     fn local_notification_fallback_requires_every_client_to_be_known_local() {
         let local = Environment::from_pairs(&[])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .capabilities();
         let remote = Environment::from_pairs(&[("SSH_CONNECTION", "connection")])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .capabilities();
         assert!(local.local);
         assert!(!remote.local);
@@ -459,10 +493,7 @@ mod tests {
         };
         for (platform, expected) in [
             (ClientPlatform::MacOs, "Cmd-Shift-Click to open"),
-            (
-                ClientPlatform::Linux(Compositor::Headless),
-                "Ctrl-Shift-Click to open",
-            ),
+            (LINUX, "Ctrl-Shift-Click to open"),
             (
                 ClientPlatform::Unknown,
                 "Consult this terminal's link bindings",
@@ -483,7 +514,7 @@ mod tests {
             .with_platform(ClientPlatform::MacOs)
             .capabilities();
         let pane = Environment::from_pairs(&[("SSH_TTY", "/dev/pts/1")])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .with_clients(vec![client]);
         assert_eq!(pane.capabilities(), client);
         assert_eq!(
@@ -530,7 +561,7 @@ mod tests {
         ] {
             for (platform, expected) in [
                 (ClientPlatform::MacOs, macos),
-                (ClientPlatform::Linux(Compositor::Headless), linux),
+                (LINUX, linux),
                 (ClientPlatform::Unknown, unknown),
             ] {
                 let env =
@@ -565,11 +596,7 @@ mod tests {
     #[test]
     fn ssh_preserves_terminal_specific_hints_with_unknown_client_os() {
         for key in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
-            for platform in [
-                ClientPlatform::MacOs,
-                ClientPlatform::Linux(Compositor::Headless),
-                ClientPlatform::Unknown,
-            ] {
+            for platform in [ClientPlatform::MacOs, LINUX, ClientPlatform::Unknown] {
                 for (program, expected) in [
                     (
                         "ghostty",
@@ -600,17 +627,17 @@ mod tests {
     #[test]
     fn multiple_tmux_clients_keep_links_but_never_show_a_hint() {
         let local = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .capabilities();
         let mac = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
             .with_platform(ClientPlatform::MacOs)
             .capabilities();
         let wezterm = Environment::from_pairs(&[("TERM_PROGRAM", "WezTerm")])
-            .with_platform(ClientPlatform::Linux(Compositor::Headless))
+            .with_platform(LINUX)
             .capabilities();
         let remote =
             Environment::from_pairs(&[("TERM_PROGRAM", "ghostty"), ("SSH_CONNECTION", "remote")])
-                .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                .with_platform(LINUX)
                 .capabilities();
         for clients in [
             vec![local, local],
@@ -700,7 +727,7 @@ mod tests {
                 }
                 assert_eq!(
                     Environment::from_pairs(&pairs)
-                        .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                        .with_platform(LINUX)
                         .capabilities(),
                     Capabilities {
                         osc52: term != "rxvt-unicode-256color",
