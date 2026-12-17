@@ -402,8 +402,6 @@ pc.programStatusOSC.clear(); // Remove the whole tree.
   to 192 and 2048 UTF-8 bytes respectively.
 - `programName` and each slash-separated `id` segment must match
   `[A-Za-z0-9_.+-]{1,32}`. IDs allow up to 8 segments and 128 bytes total.
-  Under tmux, PaintCannon uses passthrough and reserves the first segment
-  for the pane, so clearing one pane won't clear another pane's records.
 
 ## Desktop Notifications
 

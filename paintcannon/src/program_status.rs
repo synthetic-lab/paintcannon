@@ -17,7 +17,6 @@ pub struct ProgramStatusReport {
 
 pub(crate) struct ProgramStatus {
     app: Option<String>,
-    prefix: Option<String>,
 }
 
 impl ProgramStatus {
@@ -27,17 +26,7 @@ impl ProgramStatus {
                 "programName must match [A-Za-z0-9_.+-]{1,32}",
             ));
         }
-        // Passthrough targets a shared terminal. Never clear another pane's records.
-        let prefix = std::env::var_os("TMUX").map(|_| {
-            std::env::var("TMUX_PANE")
-                .ok()
-                .and_then(|pane| pane.strip_prefix('%')?.parse::<u32>().ok())
-                .map_or_else(
-                    || format!("pid-{}", std::process::id()),
-                    |pane| format!("tmux-{pane}"),
-                )
-        });
-        Ok(Self { app, prefix })
+        Ok(Self { app })
     }
 
     pub(crate) fn set(&self, report: ProgramStatusReport) -> Result<String> {
@@ -45,7 +34,7 @@ impl ProgramStatus {
         if !matches!(state, "idle" | "working" | "blocked" | "done" | "error") {
             return Err(Error::from_reason("Invalid program status state"));
         }
-        let mut sequence = self.start_report(state, report.id.as_deref())?;
+        let mut sequence = start_report(state, report.id.as_deref())?;
         if let Some(app) = &self.app {
             sequence.push_str(":app=");
             sequence.push_str(app);
@@ -88,23 +77,21 @@ impl ProgramStatus {
         Ok(sequence)
     }
 
-    pub(crate) fn clear(&self, id: Option<&str>) -> Result<String> {
-        let mut sequence = self.start_report("clear", id)?;
+    pub(crate) fn clear(id: Option<&str>) -> Result<String> {
+        let mut sequence = start_report("clear", id)?;
         sequence.push_str("\x1b\\");
         Ok(sequence)
     }
+}
 
-    fn start_report(&self, state: &str, id: Option<&str>) -> Result<String> {
-        let path = match (self.prefix.as_deref(), id) {
-            (None, None) => return Ok(format!("\x1b]7501;state={state}")),
-            (Some(prefix), Some(id)) => format!("{prefix}/{id}"),
-            (Some(id), None) | (None, Some(id)) => id.to_owned(),
-        };
-        if path.len() > 128 || path.split('/').count() > 8 || !path.split('/').all(valid_segment) {
-            return Err(Error::from_reason("Invalid program status id: expected up to 8 slash-separated [A-Za-z0-9_.+-]{1,32} segments, 128 bytes total"));
-        }
-        Ok(format!("\x1b]7501;state={state}:id={path}"))
+fn start_report(state: &str, id: Option<&str>) -> Result<String> {
+    let Some(path) = id else {
+        return Ok(format!("\x1b]7501;state={state}"));
+    };
+    if path.len() > 128 || path.split('/').count() > 8 || !path.split('/').all(valid_segment) {
+        return Err(Error::from_reason("Invalid program status id: expected up to 8 slash-separated [A-Za-z0-9_.+-]{1,32} segments, 128 bytes total"));
     }
+    Ok(format!("\x1b]7501;state={state}:id={path}"))
 }
 
 fn valid_segment(segment: &str) -> bool {
@@ -127,10 +114,7 @@ mod tests {
 
     #[test]
     fn each_report_replaces_the_record_and_repeats_the_app() {
-        let status = ProgramStatus {
-            app: Some("octofriend".into()),
-            prefix: None,
-        };
+        let status = ProgramStatus::new(Some("octofriend".into())).unwrap();
         let blocked = ProgramStatusReport {
             kind: Some("permission".into()),
             progress: Some(0.0),
@@ -147,50 +131,39 @@ mod tests {
             );
         }
         assert_eq!(
-            status.clear(Some("agents")).unwrap(),
+            ProgramStatus::clear(Some("agents")).unwrap(),
             "\x1b]7501;state=clear:id=agents\x1b\\"
         );
-        assert_eq!(status.clear(None).unwrap(), "\x1b]7501;state=clear\x1b\\");
+        assert_eq!(
+            ProgramStatus::clear(None).unwrap(),
+            "\x1b]7501;state=clear\x1b\\"
+        );
     }
 
     #[test]
-    fn tmux_scopes_root_and_descendants_to_the_same_pane() {
-        let status = ProgramStatus {
-            app: None,
-            prefix: Some("tmux-7".into()),
-        };
-        assert_eq!(
-            status.set(report("idle")).unwrap(),
-            "\x1b]7501;state=idle:id=tmux-7\x1b\\"
-        );
+    fn reports_and_clears_preserve_all_eight_id_segments() {
+        let status = ProgramStatus::new(None).unwrap();
+        let id = "a/b/c/d/e/f/g/h";
         assert_eq!(
             status
                 .set(ProgramStatusReport {
-                    id: Some("agents/reviewer".into()),
+                    id: Some(id.into()),
                     progress: Some(100.0),
                     ..report("working")
                 })
                 .unwrap(),
-            "\x1b]7501;state=working:id=tmux-7/agents/reviewer:progress=100\x1b\\"
+            "\x1b]7501;state=working:id=a/b/c/d/e/f/g/h:progress=100\x1b\\"
         );
         assert_eq!(
-            status.clear(Some("agents")).unwrap(),
-            "\x1b]7501;state=clear:id=tmux-7/agents\x1b\\"
+            ProgramStatus::clear(Some(id)).unwrap(),
+            "\x1b]7501;state=clear:id=a/b/c/d/e/f/g/h\x1b\\"
         );
-        assert_eq!(
-            status.clear(None).unwrap(),
-            "\x1b]7501;state=clear:id=tmux-7\x1b\\"
-        );
-        assert!(status.clear(Some("a/b/c/d/e/f/g/h")).is_err());
     }
 
     #[test]
     fn rejects_invalid_identifiers_and_control_characters() {
         assert!(ProgramStatus::new(Some("bad/name".into())).is_err());
-        let status = ProgramStatus {
-            app: None,
-            prefix: None,
-        };
+        let status = ProgramStatus::new(None).unwrap();
         for id in [
             "",
             "a//b",
@@ -201,7 +174,7 @@ mod tests {
             &"a".repeat(33),
             &vec!["a".repeat(25); 5].join("/"),
         ] {
-            assert!(status.clear(Some(id)).is_err());
+            assert!(ProgramStatus::clear(Some(id)).is_err());
             assert!(status
                 .set(ProgramStatusReport {
                     id: Some(id.into()),
@@ -221,10 +194,7 @@ mod tests {
 
     #[test]
     fn enforces_utf8_byte_limits_before_encoding() {
-        let status = ProgramStatus {
-            app: None,
-            prefix: None,
-        };
+        let status = ProgramStatus::new(None).unwrap();
         let sized = |title, message| ProgramStatusReport {
             title: Some("\u{fc}".repeat(title)),
             message: Some("\u{fc}".repeat(message)),
@@ -237,10 +207,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_states_kinds_and_progress() {
-        let status = ProgramStatus {
-            app: None,
-            prefix: None,
-        };
+        let status = ProgramStatus::new(None).unwrap();
         for state in ["clear", "working:id=other", "unknown"] {
             assert!(status.set(report(state)).is_err());
         }

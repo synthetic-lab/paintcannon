@@ -145,9 +145,9 @@ impl PaintCannon {
 
     #[napi]
     pub fn clear_program_status(&self, id: Option<String>) -> Result<()> {
-        self.send(EngineCommand::ProgramStatus(
-            self.program_status.clear(id.as_deref())?,
-        ))
+        self.send(EngineCommand::ProgramStatus(ProgramStatus::clear(
+            id.as_deref(),
+        )?))
     }
 
     #[napi]
