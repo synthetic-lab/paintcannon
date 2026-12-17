@@ -2,6 +2,7 @@
 mod clipboard;
 mod glyph_detection;
 mod notifications;
+mod program_status;
 
 mod api;
 mod engine;

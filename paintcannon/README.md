@@ -356,6 +356,55 @@ Inside tmux, enable focus reporting in tmux first:
 set -g focus-events on
 ```
 
+## Program Status (OSC 7501)
+
+Use `pc.programStatusOSC` to tell a terminal what your app is doing. The terminal
+decides how to display the status. PaintCannon sends [OSC 7501 reports](https://www.superlogical.com/rex/docs/build/program-status)
+without querying for support. Unsupported terminals can ignore them, and
+PaintCannon skips output when stdout isn't a terminal.
+
+Run `npm run demo:program-status` to try the states, progress values, and blocked
+reasons in your terminal. Press `q` to exit without clearing the last report.
+
+```ts
+const pc = new PaintCannon({ programName: "octofriend" });
+pc.programStatusOSC.set({ state: "working", message: "Reading the codebase" });
+pc.programStatusOSC.set({
+  state: "blocked",
+  kind: "permission",
+  message: "Allow running cargo test?",
+});
+pc.programStatusOSC.set({ state: "working", progress: 75, message: "Running tests" });
+pc.programStatusOSC.set({ state: "done", message: "All tests passed" });
+```
+
+Each `set(status: ProgramStatus)` replaces the entire record, including its
+message and progress. PaintCannon repeats the optional `programName` on each
+report. Use `idle` when ready for another instruction, or `error` on failure.
+`pc.stop()` does not clear the status, so the terminal can keep showing a final
+`done` or `error` after exit.
+
+Omit `id` for the root record, or give independent tasks their own paths:
+
+```ts
+pc.programStatusOSC.set({
+  id: "agents/reviewer",
+  title: "Code reviewer",
+  state: "working",
+});
+pc.programStatusOSC.clear("agents"); // Remove this record and its descendants.
+pc.programStatusOSC.clear(); // Remove the whole tree.
+```
+
+- `working` and `blocked` accept optional integer `progress` from 0 to 100.
+  Only `blocked` accepts `kind`: `permission`, `question`, or `auth`.
+- `title` and `message` are single-line text without control characters, limited
+  to 192 and 2048 UTF-8 bytes respectively.
+- `programName` and each slash-separated `id` segment must match
+  `[A-Za-z0-9_.+-]{1,32}`. IDs allow up to 8 segments and 128 bytes total.
+  Under tmux, PaintCannon uses passthrough and reserves the first segment
+  for the pane, so clearing one pane won't clear another pane's records.
+
 ## Desktop Notifications
 
 Use the instance-scoped `Notification` constructor, with the same basic shape as

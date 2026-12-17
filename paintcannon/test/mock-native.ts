@@ -43,8 +43,17 @@ export function createMockNativeBinding(instances: MockNativePaintCannon[] = [])
         captureCtrlC?: boolean,
         fps?: number,
         onEventsAvailable?: () => void,
+        programName?: string,
       ) {
-        super(forceCompatMode, alternateScreen, captureMouse, captureCtrlC, fps, onEventsAvailable);
+        super(
+          forceCompatMode,
+          alternateScreen,
+          captureMouse,
+          captureCtrlC,
+          fps,
+          onEventsAvailable,
+          programName,
+        );
         instances.push(this);
       }
     },
@@ -52,6 +61,15 @@ export function createMockNativeBinding(instances: MockNativePaintCannon[] = [])
 }
 
 export class MockNativePaintCannon implements NativePaintCannon {
+  programStatusReports: Array<
+    Parameters<NativePaintCannon["setProgramStatus"]>[0] | { clear: string | undefined }
+  > = [];
+  setProgramStatus(report: Parameters<NativePaintCannon["setProgramStatus"]>[0]): void {
+    this.programStatusReports.push(report);
+  }
+  clearProgramStatus(id?: string): void {
+    this.programStatusReports.push({ clear: id });
+  }
   richPasteSupported = false;
   async supportsRichPaste(): Promise<boolean> {
     return this.richPasteSupported;
@@ -123,6 +141,7 @@ export class MockNativePaintCannon implements NativePaintCannon {
     readonly captureCtrlC = false,
     public fps = 60,
     private readonly onEventsAvailable: () => void = () => {},
+    readonly programName?: string,
   ) {}
 
   createDiv(): number {

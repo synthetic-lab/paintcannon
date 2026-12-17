@@ -40,6 +40,39 @@ afterEach(() => {
   restores = [];
 });
 
+it("forwards OSC program status reports and explicit clears in order until stop", () => {
+  const pc = new PaintCannon({ programName: "octofriend" });
+  const native = mockNativeInstances[0]!;
+  expect(native.programName).toBe("octofriend");
+  pc.programStatusOSC.set({ state: "working", progress: 0 });
+  pc.programStatusOSC.set({
+    state: "blocked",
+    kind: "permission",
+    id: "agents/reviewer",
+    title: "Reviewer",
+    message: "Run tests?",
+  });
+  pc.programStatusOSC.clear("agents");
+  pc.programStatusOSC.clear();
+  pc.programStatusOSC.set({ state: "done" });
+  pc.stop();
+  pc.programStatusOSC.set({ state: "idle" });
+  pc.programStatusOSC.clear();
+  expect(native.programStatusReports).toEqual([
+    { state: "working", progress: 0 },
+    {
+      state: "blocked",
+      kind: "permission",
+      id: "agents/reviewer",
+      title: "Reviewer",
+      message: "Run tests?",
+    },
+    { clear: "agents" },
+    { clear: undefined },
+    { state: "done" },
+  ]);
+});
+
 describe("Nerd Font detection", () => {
   it.each([
     "powerline",

@@ -11,7 +11,7 @@ use super::{
 use crate::event_notification::EventNotification;
 use crate::native_event::{NativeEvent, NativeEventQueue};
 use crate::style::Background;
-use crate::terminal::{stdout_is_terminal, write_osc52};
+use crate::terminal::{stdout_is_terminal, write_osc, write_osc52};
 use crate::terminal_capabilities::{Capabilities, HyperlinkCapability};
 
 pub(crate) struct EngineLoopOptions {
@@ -251,6 +251,11 @@ fn apply_command_inner(
             state.capabilities = capabilities;
         }
         EngineCommand::ConfirmOsc52Support => state.osc52_advertised = true,
+        EngineCommand::ProgramStatus(sequence) => {
+            if stdout_is_terminal() {
+                let _ = write_osc(sequence.as_bytes());
+            }
+        }
         EngineCommand::SetText { node, text } => {
             engine.set_text(node, text);
         }

@@ -41,13 +41,17 @@ fn write_terminal_reset(out: &mut impl Write, append_newline: bool) -> io::Resul
 
 pub(crate) fn write_osc52(text: &str) -> bool {
     let payload = base64_encode(text.as_bytes());
+    write_osc(format!("\x1b]52;c;{payload}\x07").as_bytes()).is_ok()
+}
+
+pub(crate) fn write_osc(sequence: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    let written = if inside_tmux() {
-        write_tmux_passthrough(&mut out, format!("\x1b]52;c;{payload}\x07").as_bytes()).is_ok()
+    if inside_tmux() {
+        write_tmux_passthrough(&mut out, sequence)?;
     } else {
-        write!(out, "\x1b]52;c;{payload}\x07").is_ok()
-    };
-    written && out.flush().is_ok()
+        out.write_all(sequence)?;
+    }
+    out.flush()
 }
 
 pub(crate) fn stdout_is_terminal() -> bool {

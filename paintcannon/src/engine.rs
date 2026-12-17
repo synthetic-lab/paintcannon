@@ -372,6 +372,7 @@ pub(crate) enum EngineCommand {
     },
     SetTerminalCapabilities(Capabilities),
     ConfirmOsc52Support,
+    ProgramStatus(String),
     SetText {
         node: DomId,
         text: String,

@@ -44,6 +44,7 @@
     "napi:prepublish": "napi prepublish -t npm --no-gh-release",
     "demo": "npm run build:debug && node dist/examples/basic.js",
     "demo:notifications": "npm run build:debug && node dist/examples/notifications.js",
+    "demo:program-status": "npm run build:debug && node dist/examples/program-status.js",
     "demo:alt-restart": "npm run build:debug && node dist/examples/alt-screen-restart.js",
     "demo:borders": "npm run build:debug && node dist/examples/borders.js",
     "demo:counter": "npm run build:debug && node dist/examples/counter-button.js",
