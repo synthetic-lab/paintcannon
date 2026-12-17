@@ -291,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_passthrough_requires_apc_support_in_the_live_client() {
+    fn live_client_apc_support_does_not_enable_glyph_passthrough() {
         for (program, expected) in [
             ("", false),
             ("unknown", false),
@@ -321,7 +321,8 @@ mod tests {
             let clients = parse_clients(&output, "%1").unwrap();
             let pane =
                 Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")]).with_clients(clients);
-            assert_eq!(pane.can_probe(), expected, "{program}");
+            assert_eq!(pane.capabilities().supports_apc, expected, "{program}");
+            assert!(!pane.can_probe_glyphs(), "{program}");
         }
     }
 

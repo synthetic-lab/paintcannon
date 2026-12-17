@@ -301,7 +301,6 @@ impl InputReader {
             queries.poll(
                 captured && io::stdout().is_terminal(),
                 &mut io::stdout().lock(),
-                std::env::var_os("TMUX").is_some(),
                 Instant::now(),
             );
         }
@@ -677,7 +676,7 @@ mod tests {
                 reply,
             })
             .unwrap();
-            queries.poll(true, &mut Vec::new(), false, now);
+            queries.poll(true, &mut Vec::new(), now);
             let mut parser = Parser {
                 glyph_queries: Some(queries),
                 ..Default::default()
@@ -718,7 +717,6 @@ mod tests {
                 reader.parser.glyph_queries.as_mut().unwrap().poll(
                     true,
                     &mut query,
-                    false,
                     Instant::now(),
                 );
                 std::thread::sleep(Duration::from_millis(1));
@@ -749,7 +747,7 @@ mod tests {
                 reply,
             })
             .unwrap();
-            queries.poll(true, &mut Vec::new(), false, start);
+            queries.poll(true, &mut Vec::new(), start);
             let mut parser = Parser {
                 glyph_queries: Some(queries),
                 ..Default::default()
@@ -760,7 +758,6 @@ mod tests {
             parser.glyph_queries.as_mut().unwrap().poll(
                 true,
                 &mut Vec::new(),
-                false,
                 received + Duration::from_millis(50),
             );
             assert_eq!(rx.try_recv().unwrap(), vec![None]);
@@ -786,7 +783,7 @@ mod tests {
             reply,
         })
         .unwrap();
-        queries.poll(true, &mut Vec::new(), false, now);
+        queries.poll(true, &mut Vec::new(), now);
         let mut parser = Parser {
             glyph_queries: Some(queries),
             ..Default::default()
@@ -795,7 +792,6 @@ mod tests {
         parser.glyph_queries.as_mut().unwrap().poll(
             true,
             &mut Vec::new(),
-            false,
             now + Duration::from_millis(100),
         );
         assert!(rx.is_empty());
@@ -816,7 +812,7 @@ mod tests {
             reply,
         })
         .unwrap();
-        queries.poll(true, &mut Vec::new(), false, now);
+        queries.poll(true, &mut Vec::new(), now);
         let mut parser = Parser {
             glyph_queries: Some(queries),
             ..Default::default()
