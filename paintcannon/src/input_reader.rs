@@ -1035,7 +1035,7 @@ mod tests {
         let queue = crate::native_event::NativeEventQueue::default();
         let mut output = Vec::new();
         let now = Instant::now();
-        mode.query(&mut output).unwrap();
+        mode.activate(&mut output).unwrap();
         assert_eq!(output, b"\x1b[?5522$p");
         terminal.write_all(b"\x1b[?5522;2$y").unwrap();
         let Event::ClipboardMode(status) =

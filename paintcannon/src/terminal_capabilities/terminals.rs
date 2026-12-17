@@ -20,6 +20,8 @@ pub(super) enum HyperlinkSupport {
 pub(super) struct TerminalCapabilities {
     pub(super) osc8: HyperlinkSupport,
     pub(super) osc52: bool,
+    /// First release supporting both paste events and OSC 5522 reads, if known.
+    pub(super) kitty_clipboard_protocol: Option<[u32; 3]>,
     pub(super) notifications: NotificationProtocols,
     pub(super) supports_apc: bool,
     pub(super) nerd_font: bool,
@@ -42,6 +44,10 @@ const TERMINALS: &[Terminal] = &[
             // OSC 52 copies to the focused Rex client's clipboard.
             // https://www.superlogical.com/rex/changelog
             osc52: true,
+            // Rex documents OSC 52, not mode 5522. A libghostty host must opt into paste handling.
+            // https://www.superlogical.com/rex/changelog
+            // https://lib.ghostty.org/vt/guide-input.html
+            kitty_clipboard_protocol: None,
             // Terminal notifications accept both OSC 9 and OSC 777.
             // https://www.superlogical.com/rex/docs/reference/mac-settings
             notifications: NotificationProtocols::SIMPLE,
@@ -71,6 +77,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // OSC 52 is opt-in: https://docs.otty.sh/vt/external-protocols
             osc52: false,
+            // Otty's protocol list only advertises OSC 52 clipboard access.
+            // https://docs.otty.sh/vt/external-protocols
+            kitty_clipboard_protocol: None,
             // OSC 9 (body) and 777 (title/body) both create desktop notifications.
             // Shell-controlled notifications default to enabled. OSC 99 is queried.
             // https://docs.otty.sh/terminal-features/notifications
@@ -99,6 +108,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://github.com/PerBothner/DomTerm/blob/master/hlib/domterm-parser.js (case 52)
             osc52: true,
+            // The OSC dispatcher handles 52, not 5522.
+            // https://github.com/PerBothner/DomTerm/blob/master/hlib/domterm-parser.js
+            kitty_clipboard_protocol: None,
             // No OSC 9 notification handler; OSC 777 is explicitly ignored.
             // https://github.com/PerBothner/DomTerm/blob/master/hlib/domterm-parser.js (handleOperatingSystemControl)
             notifications: NotificationProtocols::NONE,
@@ -126,6 +138,9 @@ const TERMINALS: &[Terminal] = &[
             // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js#71
             // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js#2220
             osc52: true,
+            // The VT handler table has no OSC 5522 handler.
+            // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js
+            kitty_clipboard_protocol: None,
             // OSC 9 and OSC 777;notify both call hterm.notify (browser permissions apply).
             // https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/js/hterm_vt.js
             notifications: NotificationProtocols::SIMPLE,
@@ -152,6 +167,10 @@ const TERMINALS: &[Terminal] = &[
             // https://github.com/vercel/hyper/blob/canary/lib/components/term.tsx#L6-L16
             // https://github.com/xtermjs/xterm.js/tree/master/addons/addon-clipboard
             osc52: false,
+            // Hyper uses xterm.js without a mode 5522 extension.
+            // https://github.com/vercel/hyper/blob/canary/lib/components/term.tsx
+            // https://xtermjs.org/docs/api/vtfeatures/
+            kitty_clipboard_protocol: None,
             // No built-in OSC 9/777 notification handler in Hyper's xterm.js setup;
             // notification plugins are not evidence of support in a stock install.
             // https://github.com/vercel/hyper/blob/canary/lib/components/term.tsx
@@ -177,6 +196,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // AllowSetSelection defaults to off: https://mintty.github.io/mintty.1.html
             osc52: false,
+            // The terminal escape parser has no mode 5522 handler.
+            // https://github.com/mintty/mintty/blob/master/src/termout.c
+            kitty_clipboard_protocol: None,
             // OSC 9 only handles ConEmu-style taskbar progress (9;4), not messages;
             // do_cmd has no OSC 777 notification handler.
             // https://github.com/mintty/mintty/blob/master/src/termout.c (do_cmd)
@@ -201,6 +223,9 @@ const TERMINALS: &[Terminal] = &[
             // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c#L4821-L4842
             // https://github.com/borisfaure/terminology/blob/master/src/bin/config.c#L633
             osc52: true,
+            // The escape dispatcher supports OSC 52 but not 5522.
+            // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c
+            kitty_clipboard_protocol: None,
             // OSC 777;notify is implemented; OSC 9 messages are not. The
             // notification_escapes setting defaults to true (config.c).
             // https://github.com/borisfaure/terminology/blob/master/src/bin/termptyesc.c (_handle_xterm_777_command)
@@ -224,6 +249,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://secureshellfish.app/help/terminal
             osc52: true,
+            // ShellFish documents OSC 52 copy, not rich paste events.
+            // https://secureshellfish.app/help/terminal
+            kitty_clipboard_protocol: None,
             // Documents OSC 777 for remote scripts to post local notifications;
             // OSC 9 message support is not documented.
             // https://secureshellfish.app/help/terminal
@@ -247,6 +275,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // Added in 14.02: https://www.celestialsoftware.net/version-history/
             osc52: true,
+            // The feature history lists OSC 52, not mode 5522.
+            // https://www.celestialsoftware.net/version-history/
+            kitty_clipboard_protocol: None,
             // OSC 9 and OSC 777 notifications were added in 14.03 (2026-08-20).
             // Older releases lack these formats; OSC 99 is always queried.
             // https://www.celestialsoftware.net/version-history/
@@ -270,6 +301,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://github.com/microsoft/terminal/blob/main/src/terminal/adapter/adaptDispatch.cpp (SetClipboard)
             osc52: true,
+            // The OSC dispatch table includes clipboard writes, not OSC 5522 reads.
+            // https://github.com/microsoft/terminal/blob/main/src/terminal/parser/OutputStateMachineEngine.cpp
+            kitty_clipboard_protocol: None,
             // OSC 9 handles ConEmu progress/cwd, not desktop messages. OSC 777
             // arrives in 1.26 Preview but requires compatibility.allowOSC777,
             // which defaults to false, so it is not a reliable fallback.
@@ -295,6 +329,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://ghostty.org/docs/config/reference#clipboard-write
             osc52: true,
+            // 1.3 could parse OSC 5522; 1.4 added paste events and clipboard reads.
+            // https://ghostty.org/docs/install/release-notes/1-4-0#kitty-clipboard-protocol
+            kitty_clipboard_protocol: Some([1, 4, 0]),
             // Both OSC 9 and OSC 777 dispatch show_desktop_notification;
             // delivery can be disabled with desktop-notifications=false.
             // https://github.com/ghostty-org/ghostty/blob/main/src/terminal/osc.zig
@@ -326,6 +363,10 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://wezterm.org/escape-sequences.html#operating-system-command-sequences
             osc52: true,
+            // WezTerm documents OSC 52 but not mode 5522; the OSC 5522 test fails.
+            // https://wezterm.org/escape-sequences.html
+            // https://github.com/contour-terminal/terminal-comparison/blob/master/REPORT.md
+            kitty_clipboard_protocol: None,
             // Documents OSC 9 toast messages and OSC 777;notify title/body toasts.
             // https://wezterm.org/escape-sequences.html
             notifications: NotificationProtocols::SIMPLE,
@@ -350,6 +391,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://rioterm.com/docs/escape-sequence-support
             osc52: true,
+            // Rio's supported escape sequences do not include OSC 5522.
+            // https://rioterm.com/docs/escape-sequence-support
+            kitty_clipboard_protocol: None,
             // Documents both OSC 9 desktop messages and OSC 777;notify.
             // OSC 9;4 progress reporting is a separate supported subcommand.
             // https://rioterm.com/docs/escape-sequence-support
@@ -380,6 +424,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://sw.kovidgoyal.net/kitty/conf/#opt-kitty.clipboard_control
             osc52: true,
+            // Paste events require 0.44.1, not just the earlier OSC 5522 reads.
+            // https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events
+            kitty_clipboard_protocol: Some([0, 44, 1]),
             // handle_notification_cmd implements both legacy OSC 9 and 777;
             // OSC 99 features are negotiated separately, never assumed here.
             // https://github.com/kovidgoyal/kitty/blob/master/kitty/notifications.py
@@ -403,6 +450,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://alacritty.org/config-alacritty.html#terminal
             osc52: true,
+            // Alacritty 0.26.0 reports mode 5522 as unrecognized (status 0).
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // The ANSI dispatch match has no OSC 9 or 777 notification handler;
             // bell handling is not support for titled desktop messages.
             // https://github.com/alacritty/vte/blob/master/src/ansi.rs (osc_dispatch)
@@ -427,6 +477,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://man.archlinux.org/man/foot.ini.5.en#osc52
             osc52: true,
+            // foot 1.28.0 reports mode 5522 as unrecognized (status 0).
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // Documents both OSC 9 messages and OSC 777;notify, delivered via
             // foot.ini's notification command. OSC 99 is negotiated separately.
             // https://codeberg.org/dnkl/foot/src/branch/master/doc/foot-ctlseqs.7.scd
@@ -454,6 +507,9 @@ const TERMINALS: &[Terminal] = &[
             // https://github.com/KDE/konsole/blob/master/src/Vt102Emulation.cpp
             // https://github.com/KDE/konsole/blob/v23.08.5/src/Vt102Emulation.cpp
             osc52: false,
+            // Konsole's OSC decoder has no OSC 5522 handler.
+            // https://github.com/KDE/konsole/blob/master/src/Vt102Emulation.cpp
+            kitty_clipboard_protocol: None,
             // OSC 777;notify creates a KNotification. OSC 9 is for ConEmu
             // progress reporting, not iTerm-style desktop messages.
             // https://github.com/KDE/konsole/blob/master/src/Vt102Emulation.cpp (processSessionAttributeRequest)
@@ -487,6 +543,9 @@ const TERMINALS: &[Terminal] = &[
             // VTE recognizes OSC 52 but does not implement the write handler:
             // https://github.com/GNOME/vte/blob/master/src/vteseq.cc
             osc52: false,
+            // The shared VTE 0.84.1 backend reports mode 5522 as unrecognized.
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // Upstream VTE has no OSC 9 desktop messages. Its opt-in OSC 777
             // translation only recognizes "Command completed" as shell-postexec,
             // not arbitrary notification titles/bodies. Distribution patches
@@ -543,6 +602,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // Requires an optional addon: https://github.com/xtermjs/xterm.js/tree/master/addons/addon-clipboard
             osc52: false,
+            // xterm.js 6.0 reports mode 5522 as unrecognized.
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // Core InputHandler registers neither OSC 9 nor 777. An embedding
             // may add handlers, but xterm.js identification alone proves neither.
             // https://github.com/xtermjs/xterm.js/blob/master/src/common/InputHandler.ts
@@ -569,6 +631,10 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // https://code.visualstudio.com/updates/v1_91#_support-for-copy-and-paste-escape-sequence-osc-52
             osc52: true,
+            // VS Code integrates the OSC 52 addon, not OSC 5522 paste events.
+            // https://code.visualstudio.com/updates/v1_91#_support-for-copy-and-paste-escape-sequence-osc-52
+            // https://www.terminfo.dev/extensions/osc5522-clipboard
+            kitty_clipboard_protocol: None,
             // Stock xterm.js integration adds no OSC 9/777 desktop-message
             // handler. Shell integration uses OSC 9;9 for cwd, not notifications;
             // third-party notification extensions cannot be assumed installed.
@@ -598,6 +664,9 @@ const TERMINALS: &[Terminal] = &[
             // Terminal.app on macOS 26 silently ignores OSC 52 writes.
             // https://github.com/1jehuang/jcode/issues/505
             osc52: false,
+            // Terminal.app did not respond to the OSC 5522 test.
+            // https://www.terminfo.dev/extensions/osc5522-clipboard
+            kitty_clipboard_protocol: None,
             // No documented OSC 9/777 desktop-message support. Apple's alert
             // documentation describes BEL sound/flash/Dock attention instead;
             // leave OSC unconfirmed and allow the local macOS backend.
@@ -619,6 +688,10 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // Clipboard access requires a preference: https://iterm2.com/documentation-preferences-general.html#selection
             osc52: false,
+            // iTerm2 3.6.9 did not respond to OSC 5522; no handler in the OSC parser.
+            // https://www.terminfo.dev/extensions/osc5522-clipboard
+            // https://github.com/gnachman/iTerm2/blob/master/sources/VT100/VT100XtermParser.m
+            kitty_clipboard_protocol: None,
             // Documents OSC 9 for posting a notification; the parser maps 9
             // to ITERM_USER_NOTIFICATION and has no OSC 777 notification entry.
             // https://iterm2.com/documentation-escape-codes.html
@@ -643,6 +716,9 @@ const TERMINALS: &[Terminal] = &[
         capabilities: TerminalCapabilities {
             // SetSelection is disallowed by default: https://invisible-island.net/xterm/manpage/xterm.html
             osc52: false,
+            // xterm 411 reports mode 5522 as unrecognized.
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // XTerm's supported OSC commands include neither 9 nor 777;
             // visual/urgency bells are not titled notification messages.
             // https://github.com/ThomasDickey/xterm-snapshots/blob/master/ctlseqs.txt (Operating System Commands)
@@ -670,6 +746,9 @@ const TERMINALS: &[Terminal] = &[
             // https://github.com/exg/rxvt-unicode/blob/master/src/command.C#L3270
             // https://unix.stackexchange.com/a/629485
             osc52: false,
+            // urxvt 9.31 reports mode 5522 as unrecognized.
+            // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
+            kitty_clipboard_protocol: None,
             // No built-in OSC 9 messages. In rxvt-unicode OSC 777 dispatches
             // to Perl extensions, so notifications need a separately installed
             // and enabled notify extension; the terminal name is insufficient.
@@ -719,6 +798,7 @@ mod tests {
             let expected = Capabilities {
                 notifications: terminal.capabilities.notifications,
                 osc52: terminal.capabilities.osc52,
+                kitty_clipboard_protocol: terminal.capabilities.kitty_clipboard_protocol.is_some(),
                 local: false,
                 osc8: resolve_hyperlink_support(
                     terminal.capabilities.osc8,

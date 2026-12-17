@@ -232,10 +232,18 @@ API. It selects one image format, preferring PNG; alternate formats of the same 
 produce duplicate files. Image pastes still have empty text data.
 
 Use `await pc.supportsRichPaste()` to detect whether the current terminal connection supports
-these copied-image paste events. This waits for native capability negotiation and resolves to a
-boolean; it does not access clipboard contents. An unsupported terminal, missing terminal input,
-or an unanswered query (after at most two seconds of waiting) resolves to `false`. Inside tmux,
-PaintCannon uses DCS passthrough to query the outer terminal and read pasted images. It attempts
+these copied-image paste events. This does not access clipboard contents. Outside tmux,
+PaintCannon queries the terminal directly, regardless of its name. An unsupported terminal,
+missing terminal input, or an unanswered query (after at most two seconds) resolves to `false`.
+
+Inside tmux, PaintCannon never probes clipboard support through passthrough because
+[the reply can reach another pane](https://github.com/tmux/tmux/issues/3068). Instead,
+every attached client for this pane must be recognized as
+[kitty 0.44.1+](https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events)
+or [Ghostty 1.4+](https://ghostty.org/docs/install/release-notes/1-4-0#kitty-clipboard-protocol).
+When tmux reports only a name, PaintCannon assumes a current version. Unknown clients and
+known older versions disable rich paste. PaintCannon rechecks as clients attach or detach.
+It uses passthrough to switch paste mode and read user-initiated pastes, and attempts
 to enable `allow-passthrough=all` for its pane so paste-mode cleanup can reach the terminal
 even after zooming another pane or switching windows hides it. If that setup fails, rich
 paste remains disabled. Ordinary text and file-path paste remain available when this returns `false`.
@@ -247,7 +255,7 @@ ordinary text and image-file pasting. Incomplete, denied, or malformed reads are
 stalled reads time out after five seconds without
 data, and image transfers are limited to 64 MiB in total.
 
-Inside tmux, rich paste requires `set -s focus-events on`. Before negotiating, PaintCannon checks
+Inside tmux, rich paste requires `set -s focus-events on`. Before enabling it, PaintCannon checks
 the server's setting with `tmux show-options -sv focus-events`. If it is off or the check fails
 or times out, `supportsRichPaste()` resolves to `false` and PaintCannon leaves the outer paste
 mode untouched. Ordinary text and file-path paste still work. PaintCannon does not enable focus
@@ -255,7 +263,7 @@ events on your behalf. After changing the setting, detach/reattach the tmux clie
 the app, as [tmux recommends reattaching after changing focus-events](https://man.openbsd.org/tmux#focus-events).
 
 With focus events enabled, PaintCannon releases the outer rich-paste mode when its pane loses
-focus and rechecks the setting before negotiating on return or resume. It also restores the
+focus and rechecks the setting before re-enabling it on return or resume. It also restores the
 mode when stopping or suspending. This is an outer-terminal mode, not a mode managed per pane
 by tmux; switching panes during an image transfer can interrupt the paste.
 

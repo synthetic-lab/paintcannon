@@ -36,8 +36,9 @@ fn listing(
 fn shutdown_resets_inherited_rich_paste_mode() {
     for tmux in [false, true] {
         let mut mode = PasteMode::new(tmux);
+        mode.set_tmux_support(true);
         let mut out = Vec::new();
-        mode.query_with_tmux_setup(&mut out, || true).unwrap();
+        mode.activate_with_tmux_setup(&mut out, || true).unwrap();
         // A previous process crashed with rich paste enabled.
         mode.report(1, &mut out).unwrap();
         assert!(mode.enabled);
@@ -55,9 +56,10 @@ fn shutdown_resets_rich_paste_even_without_a_query_reply() {
     for tmux in [false, true] {
         for query in [false, true] {
             let mut mode = PasteMode::new(tmux);
+            mode.set_tmux_support(true);
             let mut out = Vec::new();
             if query {
-                mode.query_with_tmux_setup(&mut out, || true).unwrap();
+                mode.activate_with_tmux_setup(&mut out, || true).unwrap();
             }
             let mut expected = Vec::new();
             write_sequence(&mut expected, protocol::DISABLE, tmux).unwrap();
@@ -75,7 +77,7 @@ fn shutdown_resets_rich_paste_even_without_a_query_reply() {
 #[test]
 fn shutdown_retries_a_failed_rich_paste_reset() {
     let mut mode = PasteMode::default();
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     mode.report(2, &mut Vec::new()).unwrap();
     let mut full_buffer = &mut [][..];
     assert!(mode.restore(&mut full_buffer).is_err());
@@ -88,21 +90,21 @@ fn shutdown_retries_a_failed_rich_paste_reset() {
 fn focus_return_reenables_rich_paste_after_another_program_resets_it() {
     for tmux in [false, true] {
         let mut mode = PasteMode::new(tmux);
+        mode.set_tmux_support(true);
         let mut out = Vec::new();
-        mode.query_with_tmux_setup(&mut out, || true).unwrap();
+        mode.activate_with_tmux_setup(&mut out, || true).unwrap();
         mode.report(2, &mut out).unwrap();
         mode.set_focused(false, &mut out).unwrap();
         // Another program resets the terminal mode while we are unfocused.
         out.clear();
         mode.set_focused(true, &mut out).unwrap();
-        mode.query_with_tmux_setup(&mut out, || true).unwrap();
+        mode.activate_with_tmux_setup(&mut out, || true).unwrap();
         let mut expected = Vec::new();
-        write_sequence(&mut expected, protocol::QUERY, tmux).unwrap();
-        assert_eq!(
-            out, expected,
-            "tmux={tmux}: must query the current terminal mode"
-        );
-        mode.report(2, &mut out).unwrap();
+        if !tmux {
+            expected.extend_from_slice(protocol::QUERY);
+            assert_eq!(out, expected);
+            mode.report(2, &mut out).unwrap();
+        }
         write_sequence(&mut expected, protocol::ENABLE, tmux).unwrap();
         assert_eq!(out, expected);
         assert!(mode.enabled);
@@ -110,7 +112,7 @@ fn focus_return_reenables_rich_paste_after_another_program_resets_it() {
         // The input thread checks the focus state on every iteration.
         for _ in 0..3 {
             mode.set_focused(true, &mut out).unwrap();
-            mode.query_with_tmux_setup(&mut out, || panic!("repeated query"))
+            mode.activate_with_tmux_setup(&mut out, || panic!("repeated query"))
                 .unwrap();
         }
         assert!(out.is_empty());
@@ -118,21 +120,49 @@ fn focus_return_reenables_rich_paste_after_another_program_resets_it() {
 }
 
 #[test]
-fn tmux_mode_queries_and_changes_reach_the_outer_terminal() {
-    let mut mode = PasteMode {
-        tmux: true,
-        ..PasteMode::default()
-    };
+fn tmux_enables_rich_paste_without_querying_the_outer_terminal() {
+    let mut mode = PasteMode::new(true);
+    mode.set_tmux_support(true);
     let mut out = Vec::new();
-    mode.query_with_tmux_setup(&mut out, || true).unwrap();
-    assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522$p\x1b\\");
-    out.clear();
-    mode.report(2, &mut out).unwrap();
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
     assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522h\x1b\\");
     assert!(mode.enabled);
+    assert!(mode.support().wait(Duration::ZERO));
     out.clear();
+    mode.report(0, &mut out).unwrap();
+    assert!(mode.enabled, "tmux must ignore unsolicited mode replies");
+    assert!(out.is_empty());
     mode.restore(&mut out).unwrap();
     assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522l\x1b\\");
+}
+
+#[test]
+fn tmux_waits_for_the_monitor_and_tracks_client_changes_without_querying() {
+    let mut mode = PasteMode::new(true);
+    let mut out = Vec::new();
+    mode.activate_with_tmux_setup(&mut out, || panic!("no snapshot yet"))
+        .unwrap();
+    assert!(out.is_empty());
+    mode.set_tmux_support(false);
+    mode.activate_with_tmux_setup(&mut out, || panic!("unsupported client"))
+        .unwrap();
+    assert!(out.is_empty());
+    assert!(!mode.support().wait(Duration::ZERO));
+
+    mode.set_tmux_support(true);
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
+    assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522h\x1b\\");
+    out.clear();
+    mode.set_tmux_support(true);
+    mode.activate_with_tmux_setup(&mut out, || panic!("unchanged clients"))
+        .unwrap();
+    assert!(out.is_empty());
+    mode.set_tmux_support(false);
+    mode.activate_with_tmux_setup(&mut out, || panic!("unsupported client"))
+        .unwrap();
+    assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522l\x1b\\");
+    assert!(!mode.enabled);
+    assert!(!mode.support().wait(Duration::ZERO));
 }
 
 #[test]
@@ -148,11 +178,11 @@ fn tmux_clipboard_read_escapes_both_osc_and_its_terminator() {
 }
 
 #[test]
-fn tmux_focus_loss_releases_mode_and_focus_gain_renegotiates() {
+fn tmux_focus_loss_releases_mode_and_focus_gain_reenables_without_querying() {
     let mut mode = PasteMode::new(true);
+    mode.set_tmux_support(true);
     let mut out = Vec::new();
-    mode.query_with_tmux_setup(&mut out, || true).unwrap();
-    mode.report(2, &mut out).unwrap();
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
     out.clear();
     mode.set_focused(false, &mut out).unwrap();
     assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522l\x1b\\");
@@ -161,17 +191,13 @@ fn tmux_focus_loss_releases_mode_and_focus_gain_renegotiates() {
     assert!(mode.support().wait(Duration::ZERO));
     out.clear();
     mode.set_focused(false, &mut out).unwrap();
-    mode.query_with_tmux_setup(&mut out, || panic!("query while unfocused"))
+    mode.activate_with_tmux_setup(&mut out, || panic!("query while unfocused"))
         .unwrap();
     mode.report(2, &mut out).unwrap(); // A delayed report must not re-enable it.
     assert!(out.is_empty());
     mode.set_focused(true, &mut out).unwrap();
-    mode.query_with_tmux_setup(&mut out, || true).unwrap();
-    mode.report(2, &mut out).unwrap();
-    assert_eq!(
-        out,
-        b"\x1bPtmux;\x1b\x1b[?5522$p\x1b\\\x1bPtmux;\x1b\x1b[?5522h\x1b\\"
-    );
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
+    assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522h\x1b\\");
     assert!(mode.enabled);
 }
 
@@ -179,12 +205,12 @@ fn tmux_focus_loss_releases_mode_and_focus_gain_renegotiates() {
 fn direct_terminal_blur_keeps_mode_active_but_ignores_late_reports() {
     let mut mode = PasteMode::new(false);
     let mut out = Vec::new();
-    mode.query_with_tmux_setup(&mut out, || panic!("tmux queried outside tmux"))
+    mode.activate_with_tmux_setup(&mut out, || panic!("tmux queried outside tmux"))
         .unwrap();
     mode.report(2, &mut out).unwrap();
     out.clear();
     mode.set_focused(false, &mut out).unwrap();
-    mode.query(&mut out).unwrap();
+    mode.activate(&mut out).unwrap();
     mode.report(2, &mut out).unwrap();
     assert!(out.is_empty());
     assert!(mode.enabled);
@@ -193,11 +219,12 @@ fn direct_terminal_blur_keeps_mode_active_but_ignores_late_reports() {
 #[test]
 fn tmux_without_confirmed_focus_events_does_not_query_or_enable_outer_paste_mode() {
     let mut mode = PasteMode::new(true);
+    mode.set_tmux_support(true);
     let mut out = Vec::new();
-    mode.query_with_tmux_setup(&mut out, || false).unwrap();
+    mode.activate_with_tmux_setup(&mut out, || false).unwrap();
     assert!(!mode.support().wait(Duration::ZERO));
     assert!(out.is_empty());
-    mode.query_with_tmux_setup(&mut out, || panic!("query repeated every input tick"))
+    mode.activate_with_tmux_setup(&mut out, || panic!("query repeated every input tick"))
         .unwrap();
     mode.report(2, &mut out).unwrap(); // Ignore unsolicited/late capability replies.
     assert!(!mode.enabled);
@@ -205,21 +232,22 @@ fn tmux_without_confirmed_focus_events_does_not_query_or_enable_outer_paste_mode
     mode.restore(&mut out).unwrap();
     assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522l\x1b\\");
     // A resume may happen after the user changes the server option.
-    mode.query_with_tmux_setup(&mut out, || true).unwrap();
-    mode.report(2, &mut out).unwrap();
+    out.clear();
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
+    assert_eq!(out, b"\x1bPtmux;\x1b\x1b[?5522h\x1b\\");
     assert!(mode.enabled);
 }
 
 #[test]
 fn tmux_rechecks_focus_events_before_reenabling_on_focus_return() {
     let mut mode = PasteMode::new(true);
+    mode.set_tmux_support(true);
     let mut out = Vec::new();
-    mode.query_with_tmux_setup(&mut out, || true).unwrap();
-    mode.report(2, &mut out).unwrap();
+    mode.activate_with_tmux_setup(&mut out, || true).unwrap();
     mode.set_focused(false, &mut out).unwrap();
     out.clear();
     mode.set_focused(true, &mut out).unwrap();
-    mode.query_with_tmux_setup(&mut out, || false).unwrap();
+    mode.activate_with_tmux_setup(&mut out, || false).unwrap();
     assert!(out.is_empty());
     assert!(!mode.enabled);
     assert!(!mode.support().wait(Duration::ZERO));
@@ -230,8 +258,8 @@ fn queries_support_without_reading_the_clipboard_and_restores_mode() {
     for status in 0..=4 {
         let mut mode = PasteMode::default();
         let mut out = Vec::new();
-        mode.query(&mut out).unwrap();
-        mode.query(&mut out).unwrap();
+        mode.activate(&mut out).unwrap();
+        mode.activate(&mut out).unwrap();
         assert_eq!(out, protocol::QUERY);
         out.clear();
         mode.report(status, &mut out).unwrap();
@@ -245,7 +273,7 @@ fn queries_support_without_reading_the_clipboard_and_restores_mode() {
         out.clear();
         mode.report(2, &mut out).unwrap(); // Late response while suspended.
         assert!(out.is_empty());
-        mode.query(&mut out).unwrap(); // Resume re-negotiates.
+        mode.activate(&mut out).unwrap(); // Resume re-negotiates.
         assert_eq!(out, protocol::QUERY);
     }
 }
@@ -253,7 +281,7 @@ fn queries_support_without_reading_the_clipboard_and_restores_mode() {
 #[test]
 fn support_waits_for_the_native_reply_and_is_shared_across_callers() {
     let mut mode = PasteMode::default();
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     let support = mode.support();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (result_tx, result_rx) = std::sync::mpsc::channel();
@@ -277,7 +305,7 @@ fn support_waits_for_the_native_reply_and_is_shared_across_callers() {
 #[test]
 fn unanswered_support_query_fails_closed_but_late_replies_can_update_it() {
     let mut mode = PasteMode::default();
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     let support = mode.support();
     assert!(!support.wait(Duration::ZERO));
     assert!(!support.wait(Duration::ZERO));
@@ -288,11 +316,11 @@ fn unanswered_support_query_fails_closed_but_late_replies_can_update_it() {
 #[test]
 fn releasing_terminal_resolves_pending_support_and_resume_updates_the_same_handle() {
     let mut mode = PasteMode::default();
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     let support = mode.support();
     mode.restore(&mut Vec::new()).unwrap();
     assert!(!support.wait(Duration::ZERO));
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     mode.report(2, &mut Vec::new()).unwrap();
     assert!(support.wait(Duration::ZERO));
     mode.restore(&mut Vec::new()).unwrap();
@@ -311,9 +339,9 @@ fn output_failures_and_missing_input_do_not_claim_rich_paste_support() {
         }
     }
     let mut mode = PasteMode::default();
-    assert!(mode.query(&mut BrokenOutput).is_err());
+    assert!(mode.activate(&mut BrokenOutput).is_err());
     assert!(!mode.support().wait(Duration::ZERO));
-    mode.query(&mut Vec::new()).unwrap();
+    mode.activate(&mut Vec::new()).unwrap();
     assert!(mode.report(2, &mut BrokenOutput).is_err());
     assert!(!mode.support().wait(Duration::ZERO));
     let mut out = Vec::new();

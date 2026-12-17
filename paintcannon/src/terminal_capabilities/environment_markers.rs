@@ -12,6 +12,7 @@ const LEGACY_SYMBOLS: Capabilities = Capabilities {
     // https://github.com/GNOME/vte/blob/master/src/vteseq.cc
     // https://github.com/KDE/konsole/blob/v23.08.5/src/Vt102Emulation.cpp
     osc52: false,
+    kitty_clipboard_protocol: false,
     notifications: super::NotificationProtocols::NONE,
     local: false,
     supports_apc: true,
@@ -32,6 +33,8 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
             (!value.is_empty()).then_some(Capabilities {
                 // https://sw.kovidgoyal.net/kitty/conf/#opt-kitty.clipboard_control
                 osc52: true,
+                // https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events
+                kitty_clipboard_protocol: true,
                 notifications: super::NotificationProtocols::SIMPLE,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Shift-Click to open",

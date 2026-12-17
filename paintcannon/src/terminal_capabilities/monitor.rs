@@ -1,11 +1,12 @@
 use super::{environment::Environment, Capabilities, Detection};
+use crate::clipboard::PasteMode;
 use crate::engine::EngineCommand;
 use crate::event_notification::EventNotification;
 use crate::glyph_detection::{protocol::Request, ProbeReport, SAMPLES};
 use crate::native_event::{NativeEvent, NativeEventQueue};
 use crate::notifications::query;
 use crossbeam_channel::{bounded, select, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ impl CapabilityMonitor {
     pub(crate) fn start(
         queries: Option<Sender<Request>>,
         notification_queries: Option<Sender<query::Request>>,
+        clipboard_mode: Option<Arc<Mutex<PasteMode>>>,
         commands: Sender<EngineCommand>,
         events: Arc<NativeEventQueue>,
         notifier: Arc<dyn EventNotification>,
@@ -28,6 +30,7 @@ impl CapabilityMonitor {
         Self::start_with_environment(
             queries,
             notification_queries,
+            clipboard_mode,
             commands,
             events,
             notifier,
@@ -38,6 +41,7 @@ impl CapabilityMonitor {
     fn start_with_environment(
         queries: Option<Sender<Request>>,
         notification_queries: Option<Sender<query::Request>>,
+        clipboard_mode: Option<Arc<Mutex<PasteMode>>>,
         commands: Sender<EngineCommand>,
         events: Arc<NativeEventQueue>,
         notifier: Arc<dyn EventNotification>,
@@ -63,7 +67,13 @@ impl CapabilityMonitor {
                 let deadline = Instant::now() + POLL_INTERVAL;
                 let detection = shared.read().unwrap().clone();
                 let snapshot = detection.environment.get_or_init(&mut environment);
-                if !published.update_capabilities(snapshot.capabilities()) {
+                let capabilities = snapshot.capabilities();
+                if let Some(mode) = &clipboard_mode {
+                    if let Ok(mut mode) = mode.lock() {
+                        mode.set_tmux_support(capabilities.kitty_clipboard_protocol);
+                    }
+                }
+                if !published.update_capabilities(capabilities) {
                     break;
                 }
                 // Known sets needn't wait for unrelated, unrecognized sets. Keep
@@ -335,6 +345,7 @@ mod tests {
         let mut monitor = CapabilityMonitor::start_with_environment(
             None,
             None,
+            None,
             commands,
             events,
             Arc::new(Notify(wake)),
@@ -383,6 +394,7 @@ mod tests {
         let mut monitor = CapabilityMonitor::start_with_environment(
             None,
             None,
+            None,
             commands,
             events.clone(),
             Arc::new(Notify(wake)),
@@ -421,6 +433,7 @@ mod tests {
         let mut monitor = CapabilityMonitor::start_with_environment(
             None,
             Some(queries),
+            None,
             commands,
             Arc::new(NativeEventQueue::default()),
             Arc::new(Notify(wake)),
@@ -483,6 +496,7 @@ mod tests {
         let (wake, wakes) = unbounded();
         let mut monitor = CapabilityMonitor::start_with_environment(
             Some(queries),
+            None,
             None,
             commands,
             Arc::new(NativeEventQueue::default()),
