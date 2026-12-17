@@ -138,6 +138,11 @@ impl TerminalInput {
         let clipboard_tmux = std::env::var_os("TMUX").is_some();
         if clipboard_tmux {
             let _ = crate::terminal::allow_tmux_passthrough();
+        } else if force_compat_mode && crate::terminal::stdout_is_terminal() {
+            // Keyboard negotiation normally requests DA1. This query is also
+            // useful for clipboard writes without enabling enhanced keyboard input.
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(b"\x1b[c").and_then(|()| stdout.flush());
         }
         let clipboard_mode = Arc::new(Mutex::new(crate::clipboard::PasteMode::new(clipboard_tmux)));
         let thread_event_queue = event_queue;
@@ -163,8 +168,17 @@ impl TerminalInput {
             let mut next_terminal_size_poll = Instant::now() + TERMINAL_SIZE_POLL_INTERVAL;
             let mut tmux_focus_check_pending = false;
             let mut tmux_focus_return_pending = false;
+            let mut osc52_advertised = false;
 
             while !thread_stop.load(Ordering::Relaxed) {
+                // tmux can answer DA1 itself or consume the outer reply; it does
+                // not establish OSC 52 support in the attached outer terminals.
+                if !clipboard_tmux && !osc52_advertised && reader.take_osc52_advertisement() {
+                    osc52_advertised = true;
+                    if let Some(renderer) = &thread_renderer_tx {
+                        let _ = renderer.send(EngineCommand::ConfirmOsc52Support);
+                    }
+                }
                 {
                     let captured_guard = thread_terminal_captured.lock().ok();
                     let captured = captured_guard.as_deref().copied().unwrap_or(false);

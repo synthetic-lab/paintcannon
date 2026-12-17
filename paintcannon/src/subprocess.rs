@@ -1,8 +1,8 @@
 //! Capture command output without blocking on full pipes or leaking reader threads.
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub(crate) fn command_output_with_timeout(
@@ -17,6 +17,26 @@ pub(crate) fn command_output_with_timeout(
         .process_group(0)
         .spawn()?;
     let result = collect_output(&mut child, deadline);
+    finish_or_reap(&mut child, result)
+}
+
+pub(crate) fn command_with_input_timeout(
+    mut command: Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let result = send_input(&mut child, input, deadline);
+    finish_or_reap(&mut child, result)
+}
+
+fn finish_or_reap<T>(child: &mut Child, result: io::Result<Option<T>>) -> io::Result<Option<T>> {
     if !matches!(result, Ok(Some(_))) {
         // The private process group also covers shell wrappers whose children
         // might otherwise keep the pipes open after the wrapper exits.
@@ -25,6 +45,59 @@ pub(crate) fn command_output_with_timeout(
         child.wait()?;
     }
     result
+}
+
+fn send_input(
+    child: &mut Child,
+    mut input: &[u8],
+    deadline: Instant,
+) -> io::Result<Option<ExitStatus>> {
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdin pipe"))?;
+    set_nonblocking(&stdin)?;
+    while !input.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        match stdin.write(input) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => input = &input[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut descriptor = libc::pollfd {
+                    fd: stdin.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                let millis = remaining
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(i32::MAX as u128);
+                let ready = unsafe { libc::poll(&mut descriptor, 1, millis as i32) };
+                if ready < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    drop(stdin);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Output>> {
@@ -101,7 +174,7 @@ fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Out
 
 fn set_nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
-    // These descriptors belong exclusively to our ChildStdout/ChildStderr.
+    // This descriptor belongs to the parent end of a private subprocess pipe.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(io::Error::last_os_error());
@@ -132,6 +205,26 @@ fn read_chunk(pipe: &mut impl Read, output: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sends_input_larger_than_pipe_capacity_and_waits_for_eof() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "test \"$(wc -c)\" -eq 262144"]);
+        let status = command_with_input_timeout(command, &[b' '; 262144], Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn stalled_stdin_reader_does_not_block_copy_indefinitely() {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let status =
+            command_with_input_timeout(command, &[b'x'; 262144], Duration::from_millis(100))
+                .unwrap();
+        assert!(status.is_none());
+    }
 
     #[test]
     fn drains_both_pipes_while_running() {

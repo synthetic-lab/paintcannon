@@ -28,7 +28,7 @@ use crate::style::{
     TransitionSpec,
 };
 use crate::terminal::{query_terminal_size, write_pointer_shape};
-use crate::terminal_capabilities::HyperlinkCapability;
+use crate::terminal_capabilities::{Capabilities, HyperlinkCapability};
 use crate::transition::{TransitionEvent, TransitionEventType, TransitionState};
 
 mod runtime;
@@ -370,9 +370,8 @@ pub(crate) enum EngineCommand {
         node: DomId,
         href: String,
     },
-    SetHyperlinkSupport {
-        support: HyperlinkCapability,
-    },
+    SetTerminalCapabilities(Capabilities),
+    ConfirmOsc52Support,
     SetText {
         node: DomId,
         text: String,

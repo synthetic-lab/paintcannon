@@ -6,23 +6,49 @@ use super::{
     tmux,
 };
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ClientPlatform {
     #[default]
     Unknown,
     MacOs,
-    Linux,
+    Linux(Compositor),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compositor {
+    Wayland,
+    X11,
+    Headless,
 }
 
 impl ClientPlatform {
     pub(crate) fn local() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else if cfg!(target_os = "linux") {
-            Self::Linux
+        static LOCAL: OnceLock<ClientPlatform> = OnceLock::new();
+        *LOCAL.get_or_init(|| {
+            if cfg!(target_os = "macos") {
+                Self::MacOs
+            } else if cfg!(target_os = "linux") {
+                Self::Linux(Compositor::detect(|name| {
+                    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+                }))
+            } else {
+                Self::Unknown
+            }
+        })
+    }
+}
+
+impl Compositor {
+    fn detect(has_env: impl Fn(&str) -> bool) -> Self {
+        // XWayland can also set DISPLAY in a Wayland session.
+        if has_env("WAYLAND_DISPLAY") {
+            Self::Wayland
+        } else if has_env("DISPLAY") {
+            Self::X11
         } else {
-            Self::Unknown
+            Self::Headless
         }
     }
 }
@@ -35,7 +61,7 @@ pub(super) fn resolve_hyperlink_support(
         (HyperlinkSupport::Unconfirmed, _) => return HyperlinkCapability::Unconfirmed,
         (HyperlinkSupport::Supported { open_hint }, _) => open_hint,
         (HyperlinkSupport::PlatformSpecific { macos, .. }, ClientPlatform::MacOs) => macos,
-        (HyperlinkSupport::PlatformSpecific { linux, .. }, ClientPlatform::Linux) => linux,
+        (HyperlinkSupport::PlatformSpecific { linux, .. }, ClientPlatform::Linux(_)) => linux,
         (HyperlinkSupport::PlatformSpecific { unknown, .. }, ClientPlatform::Unknown) => unknown,
     };
     HyperlinkCapability::Confirmed { open_hint }
@@ -125,6 +151,7 @@ impl Environment {
                     .reduce(|a, b| a.intersect(b))
                     .unwrap_or_default(),
                 local: !clients.is_empty() && clients.iter().all(|client| client.local),
+                osc52: !clients.is_empty() && clients.iter().all(|client| client.osc52),
                 supports_apc: !clients.is_empty()
                     && clients.iter().all(|client| client.supports_apc),
                 osc8: match clients.as_slice() {
@@ -153,6 +180,7 @@ impl Environment {
         {
             return Capabilities {
                 notifications: terminal.capabilities.notifications,
+                osc52: terminal.capabilities.osc52,
                 local: self.client_platform() != ClientPlatform::Unknown,
                 osc8: resolve_hyperlink_support(terminal.capabilities.osc8, self.client_platform()),
                 supports_apc: terminal.capabilities.supports_apc,
@@ -175,6 +203,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linux_selects_one_display_server_preferring_wayland_over_xwayland() {
+        for (env, expected) in [
+            (&["WAYLAND_DISPLAY", "DISPLAY"][..], Compositor::Wayland),
+            (&["WAYLAND_DISPLAY"], Compositor::Wayland),
+            (&["DISPLAY"], Compositor::X11),
+            (&[], Compositor::Headless),
+        ] {
+            assert_eq!(Compositor::detect(|name| env.contains(&name)), expected);
+        }
+    }
+
+    #[test]
+    fn osc52_support_is_independent_of_client_location() {
+        for (program, supported) in [
+            ("ghostty", true),
+            ("terminology", true),
+            ("hyper", false),
+            ("urxvt", false),
+            ("gnome-terminal", false),
+            ("Apple_Terminal", false),
+            ("unknown", false),
+        ] {
+            for remote in [false, true] {
+                let capabilities = Environment::from_pairs(&[
+                    ("TERM_PROGRAM", program),
+                    ("SSH_CONNECTION", if remote { "remote" } else { "" }),
+                ])
+                .with_platform(ClientPlatform::Linux(Compositor::Headless))
+                .capabilities();
+                assert_eq!(capabilities.osc52, supported, "{program}");
+                assert_eq!(capabilities.local, !remote, "{program}");
+            }
+        }
+    }
+
+    #[test]
+    fn tmux_checks_locality_and_osc52_independently_across_all_clients() {
+        let ghostty = Capabilities {
+            local: true,
+            osc52: true,
+            ..Capabilities::default()
+        };
+        let vte = Capabilities {
+            local: true,
+            ..Capabilities::default()
+        };
+        let remote = Capabilities::default();
+        for (clients, support, local) in [
+            (vec![ghostty], true, true),
+            (vec![ghostty, vte], false, true),
+            (vec![vte, remote], false, false),
+            (vec![], false, false),
+        ] {
+            let capabilities = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
+                .with_clients(clients)
+                .capabilities();
+            assert_eq!(capabilities.osc52, support);
+            assert_eq!(capabilities.local, local);
+        }
+    }
+
+    #[test]
     fn otty_is_identified_by_term_program_not_generic_term() {
         for program in ["otty", "Otty"] {
             let capabilities = Environment::from_pairs(&[
@@ -182,7 +272,7 @@ mod tests {
                 ("TERM_PROGRAM", program),
                 ("SSH_CONNECTION", "remote client"),
             ])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .capabilities();
             assert!(capabilities.notifications.osc777);
             assert!(capabilities.notifications.osc9);
@@ -257,10 +347,10 @@ mod tests {
     #[test]
     fn local_notification_fallback_requires_every_client_to_be_known_local() {
         let local = Environment::from_pairs(&[])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .capabilities();
         let remote = Environment::from_pairs(&[("SSH_CONNECTION", "connection")])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .capabilities();
         assert!(local.local);
         assert!(!remote.local);
@@ -349,7 +439,10 @@ mod tests {
         };
         for (platform, expected) in [
             (ClientPlatform::MacOs, "Cmd-Shift-Click to open"),
-            (ClientPlatform::Linux, "Ctrl-Shift-Click to open"),
+            (
+                ClientPlatform::Linux(Compositor::Headless),
+                "Ctrl-Shift-Click to open",
+            ),
             (
                 ClientPlatform::Unknown,
                 "Consult this terminal's link bindings",
@@ -370,7 +463,7 @@ mod tests {
             .with_platform(ClientPlatform::MacOs)
             .capabilities();
         let pane = Environment::from_pairs(&[("SSH_TTY", "/dev/pts/1")])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .with_clients(vec![client]);
         assert_eq!(pane.capabilities(), client);
         assert_eq!(
@@ -417,7 +510,7 @@ mod tests {
         ] {
             for (platform, expected) in [
                 (ClientPlatform::MacOs, macos),
-                (ClientPlatform::Linux, linux),
+                (ClientPlatform::Linux(Compositor::Headless), linux),
                 (ClientPlatform::Unknown, unknown),
             ] {
                 let env =
@@ -454,7 +547,7 @@ mod tests {
         for key in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
             for platform in [
                 ClientPlatform::MacOs,
-                ClientPlatform::Linux,
+                ClientPlatform::Linux(Compositor::Headless),
                 ClientPlatform::Unknown,
             ] {
                 for (program, expected) in [
@@ -487,17 +580,17 @@ mod tests {
     #[test]
     fn multiple_tmux_clients_keep_links_but_never_show_a_hint() {
         let local = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .capabilities();
         let mac = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")])
             .with_platform(ClientPlatform::MacOs)
             .capabilities();
         let wezterm = Environment::from_pairs(&[("TERM_PROGRAM", "WezTerm")])
-            .with_platform(ClientPlatform::Linux)
+            .with_platform(ClientPlatform::Linux(Compositor::Headless))
             .capabilities();
         let remote =
             Environment::from_pairs(&[("TERM_PROGRAM", "ghostty"), ("SSH_CONNECTION", "remote")])
-                .with_platform(ClientPlatform::Linux)
+                .with_platform(ClientPlatform::Linux(Compositor::Headless))
                 .capabilities();
         for clients in [
             vec![local, local],
@@ -587,9 +680,10 @@ mod tests {
                 }
                 assert_eq!(
                     Environment::from_pairs(&pairs)
-                        .with_platform(ClientPlatform::Linux)
+                        .with_platform(ClientPlatform::Linux(Compositor::Headless))
                         .capabilities(),
                     Capabilities {
+                        osc52: term != "rxvt-unicode-256color",
                         notifications: match term {
                             "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                                 super::super::NotificationProtocols::SIMPLE,
@@ -649,6 +743,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: false,
                     supports_apc: true,
@@ -703,6 +798,7 @@ mod tests {
                 assert_eq!(
                     env.capabilities(),
                     Capabilities {
+                        osc52: marker.0 == "KITTY_WINDOW_ID",
                         notifications: match marker.0 {
                             "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
                             "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
@@ -765,6 +861,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: true,
                     notifications: match term {
                         "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                             super::super::NotificationProtocols::SIMPLE,
@@ -818,6 +915,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: matches!(program, "WezTerm" | "ghostty" | "unrecognized"),
                     notifications: if matches!(program, "WezTerm" | "ghostty" | "unrecognized") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {
@@ -864,6 +962,7 @@ mod tests {
             assert_eq!(
                 env.capabilities(),
                 Capabilities {
+                    osc52: matches!(program, "WezTerm" | "ghostty" | "vscode"),
                     notifications: if matches!(program, "WezTerm" | "ghostty") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {

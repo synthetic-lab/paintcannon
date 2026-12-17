@@ -8,6 +8,10 @@ pub(super) struct EnvironmentMarker {
 
 const LEGACY_SYMBOLS: Capabilities = Capabilities {
     osc8: HyperlinkCapability::Unconfirmed,
+    // VTE and older Konsole versions do not implement OSC 52 writes.
+    // https://github.com/GNOME/vte/blob/master/src/vteseq.cc
+    // https://github.com/KDE/konsole/blob/v23.08.5/src/Vt102Emulation.cpp
+    osc52: false,
     notifications: super::NotificationProtocols::NONE,
     local: false,
     supports_apc: true,
@@ -26,6 +30,8 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
         name: "KITTY_WINDOW_ID",
         detect: |value| {
             (!value.is_empty()).then_some(Capabilities {
+                // https://sw.kovidgoyal.net/kitty/conf/#opt-kitty.clipboard_control
+                osc52: true,
                 notifications: super::NotificationProtocols::SIMPLE,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Shift-Click to open",
@@ -38,6 +44,8 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
         name: "WT_SESSION",
         detect: |value| {
             (!value.is_empty()).then_some(Capabilities {
+                // https://github.com/microsoft/terminal/blob/main/src/terminal/adapter/adaptDispatch.cpp#L3092
+                osc52: true,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Click to open",
                 },
