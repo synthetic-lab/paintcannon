@@ -133,6 +133,12 @@ impl Detection {
         self.probed.get_or_init(|| {
             let known_nerd_fonts = self.known_nerd_fonts();
             let known_legacy_symbols = self.known_legacy_symbols();
+            let Some(queries) = queries.filter(|_| self.environment().can_probe_glyphs()) else {
+                return ProbeReport {
+                    nerd_fonts: known_nerd_fonts.unwrap_or_default(),
+                    legacy_symbols: known_legacy_symbols.unwrap_or_default(),
+                };
+            };
             let mut characters = Vec::new();
             if known_nerd_fonts.is_none() {
                 characters.extend(sample_characters());
@@ -149,18 +155,16 @@ impl Detection {
                 deadline,
                 reply,
             };
-            let queries = queries.filter(|_| self.environment().can_probe());
-            let reported = match queries {
-                Some(queries) if queries.try_send(request).is_ok() => {
-                    // Allow the input thread one polling cycle to deliver partial
-                    // results at the safety deadline instead of discarding them.
-                    select! {
-                        recv(response) -> result => result.ok(),
-                        recv(self.stop) -> _ => None,
-                        default(deadline.saturating_duration_since(Instant::now()) + std::time::Duration::from_millis(100)) => None,
-                    }
+            let reported = if queries.try_send(request).is_ok() {
+                // Allow the input thread one polling cycle to deliver partial
+                // results at the safety deadline instead of discarding them.
+                select! {
+                    recv(response) -> result => result.ok(),
+                    recv(self.stop) -> _ => None,
+                    default(deadline.saturating_duration_since(Instant::now()) + std::time::Duration::from_millis(100)) => None,
                 }
-                _ => None,
+            } else {
+                None
             }
             .unwrap_or_else(|| vec![None; count]);
             ProbeReport {
@@ -356,11 +360,30 @@ mod tests {
                     assert!(!detection.detect_legacy(Some(&tx)));
                     assert!(!queries.has_work());
                     let mut output = Vec::new();
-                    queries.poll(true, &mut output, tmux, Instant::now());
+                    queries.poll(true, &mut output, Instant::now());
                     assert!(output.is_empty());
                 }
             }
         }
+    }
+
+    #[test]
+    fn single_tmux_client_never_receives_glyph_probes_or_heartbeats() {
+        let foot = Environment::from_pairs(&[("TERM", "foot")]).capabilities();
+        assert!(foot.supports_apc);
+        let pane = Environment::from_pairs(&[("TMUX", "/tmp/tmux-1000/default,10681,0")])
+            .with_clients(vec![foot]);
+        let detection = Detection {
+            environment: OnceLock::from(pane),
+            ..Detection::default()
+        };
+        let (tx, queries) = protocol::Queries::new();
+        assert_eq!(detection.detect(Some(&tx)), NerdFontSupport::default());
+        assert!(detection.detect_legacy(Some(&tx)));
+        assert!(
+            !queries.has_work(),
+            "tmux must not queue a Rio query or DSR"
+        );
     }
 
     #[test]

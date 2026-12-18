@@ -41,7 +41,7 @@ impl Queries {
         )
     }
 
-    pub(crate) fn poll(&mut self, enabled: bool, out: &mut impl Write, tmux: bool, now: Instant) {
+    pub(crate) fn poll(&mut self, enabled: bool, out: &mut impl Write, now: Instant) {
         if self
             .pending
             .as_ref()
@@ -58,7 +58,7 @@ impl Queries {
                 let _ = request.reply.try_send(results);
                 return;
             }
-            if write_queries(out, &request.characters, tmux).is_err() {
+            if write_queries(out, &request.characters).is_err() {
                 let _ = request.reply.try_send(results);
                 return;
             }
@@ -103,20 +103,14 @@ impl Queries {
     }
 }
 
-fn write_queries(out: &mut impl Write, characters: &[char], tmux: bool) -> io::Result<()> {
+fn write_queries(out: &mut impl Write, characters: &[char]) -> io::Result<()> {
     let mut query = String::new();
     for &cp in characters {
         use std::fmt::Write;
         let _ = write!(query, "\x1b_25a1;q;cp={:x}\x1b\\", cp as u32);
     }
-    // The heartbeat must reach the same endpoint, not be answered by tmux.
-    // Keep it in the same passthrough payload as the probes (see standalone test).
     query.push_str("\x1b[5n");
-    if tmux {
-        crate::terminal::encode_tmux_passthrough(out, query.as_bytes())?;
-    } else {
-        out.write_all(query.as_bytes())?;
-    }
+    out.write_all(query.as_bytes())?;
     out.flush()
 }
 
@@ -155,14 +149,8 @@ mod tests {
     #[test]
     fn query_bytes_match_rio_spec() {
         let mut out = Vec::new();
-        write_queries(&mut out, &['\u{e0a0}'], false).unwrap();
+        write_queries(&mut out, &['\u{e0a0}']).unwrap();
         assert_eq!(out, b"\x1b_25a1;q;cp=e0a0\x1b\\\x1b[5n");
-        out.clear();
-        write_queries(&mut out, &['\u{e0a0}'], true).unwrap();
-        assert_eq!(
-            out,
-            b"\x1bPtmux;\x1b\x1b_25a1;q;cp=e0a0\x1b\x1b\\\x1b\x1b[5n\x1b\\"
-        );
     }
     #[test]
     fn heartbeat_uses_rtt_plus_grace_and_preserves_partial_results() {
@@ -176,7 +164,7 @@ mod tests {
                 reply,
             })
             .unwrap();
-            queries.poll(true, &mut Vec::new(), false, start);
+            queries.poll(true, &mut Vec::new(), start);
             queries.reply(b"25a1;q;cp=61;status=system");
             let heartbeat = start + Duration::from_millis(rtt_ms);
             queries.heartbeat(heartbeat);
@@ -185,14 +173,12 @@ mod tests {
             queries.poll(
                 true,
                 &mut Vec::new(),
-                false,
                 heartbeat + Duration::from_millis(grace_ms - 1),
             );
             assert!(rx.is_empty());
             queries.poll(
                 true,
                 &mut Vec::new(),
-                false,
                 heartbeat + Duration::from_millis(grace_ms),
             );
             assert_eq!(rx.try_recv().unwrap(), vec![Some(true), None]);
@@ -211,12 +197,12 @@ mod tests {
                 reply,
             })
             .unwrap();
-            queries.poll(true, &mut Vec::new(), false, now);
+            queries.poll(true, &mut Vec::new(), now);
             if complete {
                 queries.reply(b"25a1;q;cp=61;status=system");
                 assert_eq!(rx.try_recv().unwrap(), vec![Some(true)]);
             } else {
-                queries.poll(true, &mut Vec::new(), false, now + QUERY_TIMEOUT);
+                queries.poll(true, &mut Vec::new(), now + QUERY_TIMEOUT);
                 assert_eq!(rx.try_recv().unwrap(), vec![None]);
             }
             assert!(!queries.has_work());
@@ -265,7 +251,7 @@ mod tests {
             reply: a,
         })
         .unwrap();
-        queries.poll(true, &mut Vec::new(), false, now);
+        queries.poll(true, &mut Vec::new(), now);
         queries.reply(b"25a1;q;cp=f07b;status=system");
         assert!(ar.is_empty());
         queries.reply(b"25a1;q;cp=e0a0;status=");
@@ -277,7 +263,7 @@ mod tests {
             reply: c,
         })
         .unwrap();
-        queries.poll(true, &mut Vec::new(), false, now + QUERY_TIMEOUT);
+        queries.poll(true, &mut Vec::new(), now + QUERY_TIMEOUT);
         assert_eq!(cr.try_recv().unwrap(), vec![None]);
         let mut out = Vec::new();
         let (d, dr) = bounded(1);
@@ -287,7 +273,7 @@ mod tests {
             reply: d,
         })
         .unwrap();
-        queries.poll(false, &mut out, false, now);
+        queries.poll(false, &mut out, now);
         assert!(out.is_empty());
         assert_eq!(dr.try_recv().unwrap(), vec![None]);
     }

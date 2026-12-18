@@ -93,7 +93,7 @@ impl Environment {
             clients: None,
             platform: ClientPlatform::local(),
         };
-        if !environment.get("TMUX").is_empty() {
+        if std::env::var_os("TMUX").is_some() {
             environment.clients = Some(tmux::client_capabilities(environment.get("TMUX_PANE")));
         }
         environment
@@ -131,8 +131,11 @@ impl Environment {
         self
     }
 
-    pub(crate) fn can_probe(&self) -> bool {
-        self.has_single_terminal() && self.capabilities().supports_apc
+    pub(crate) fn can_probe_glyphs(&self) -> bool {
+        // Even with one client, tmux sends passthrough replies to the active
+        // pane, which may change before the glyph or DSR reply arrives.
+        // https://github.com/tmux/tmux/issues/3068
+        self.clients.is_none() && self.capabilities().supports_apc
     }
 
     pub(crate) fn has_single_terminal(&self) -> bool {
@@ -434,14 +437,14 @@ mod tests {
             ("COLORTERM", "xfce4-terminal"),
         ] {
             let local = Environment::from_pairs(&[("TERM", "xterm-256color"), marker]);
-            assert!(local.can_probe(), "{marker:?}");
+            assert!(local.can_probe_glyphs(), "{marker:?}");
+            let pane = Environment::from_pairs(&[("TERM_PROGRAM", "Apple_Terminal")])
+                .with_clients(vec![local.capabilities()]);
+            assert!(pane.capabilities().supports_apc);
+            assert!(!pane.can_probe_glyphs());
             assert!(
-                Environment::from_pairs(&[("TERM_PROGRAM", "Apple_Terminal")])
-                    .with_clients(vec![local.capabilities()])
-                    .can_probe()
-            );
-            assert!(
-                !Environment::from_pairs(&[("TERM_PROGRAM", "Apple_Terminal"), marker]).can_probe()
+                !Environment::from_pairs(&[("TERM_PROGRAM", "Apple_Terminal"), marker])
+                    .can_probe_glyphs()
             );
         }
     }
@@ -1044,15 +1047,14 @@ mod tests {
         let ghostty = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")]).capabilities();
         let wezterm = Environment::from_pairs(&[("TERM_PROGRAM", "WezTerm")]).capabilities();
         let apple = Environment::from_pairs(&[("TERM_PROGRAM", "Apple_Terminal")]).capabilities();
-        for (clients, expected, can_probe) in [
-            (vec![ghostty], ghostty, true),
+        for (clients, expected) in [
+            (vec![ghostty], ghostty),
             (
                 vec![ghostty, ghostty],
                 Capabilities {
                     osc8: HyperlinkCapability::ConfirmedButUnhintable,
                     ..ghostty
                 },
-                false,
             ),
             (
                 vec![ghostty, wezterm],
@@ -1060,25 +1062,19 @@ mod tests {
                     osc8: HyperlinkCapability::ConfirmedButUnhintable,
                     ..wezterm
                 },
-                false,
             ),
-            (vec![ghostty, apple], apple, false),
-            (
-                vec![Capabilities::default()],
-                Capabilities::default(),
-                false,
-            ),
+            (vec![ghostty, apple], apple),
+            (vec![Capabilities::default()], Capabilities::default()),
             (
                 vec![ghostty, Capabilities::default()],
                 Capabilities::default(),
-                false,
             ),
-            (vec![], Capabilities::default(), false),
+            (vec![], Capabilities::default()),
         ] {
             // A pane inherited Ghostty at startup; clients may since have changed.
             let env = Environment::from_pairs(&[("TERM_PROGRAM", "ghostty")]).with_clients(clients);
             assert_eq!(env.capabilities(), expected);
-            assert_eq!(env.can_probe(), can_probe);
+            assert!(!env.can_probe_glyphs());
         }
     }
 }

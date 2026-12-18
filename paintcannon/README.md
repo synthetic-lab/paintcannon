@@ -528,16 +528,17 @@ Detection tries these sources in order:
 3. The [Rio Glyph
    Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md),
    only for sets not confirmed by the terminal table and only when the terminal
-   is known to support APC framing (`supports_apc`). This works over SSH; tmux
-   requires `set -g allow-passthrough on` and a single attached client.
+   is known to support APC framing (`supports_apc`). This works over SSH
+   outside tmux.
 
 With tmux, **every attached terminal client whose session contains the pane**
 must support a capability. Attaching a less capable client downgrades it;
 detaching that client can restore it. Control-mode clients are excluded.
-Glyph replies have no client identity, so one client's positive response
-cannot prove support for multiple clients. Unidentified clients therefore
-fail closed in that case. With no clients, automatic detection also returns
-`false`. The explicit `NERD_FONT` override still takes precedence.
+PaintCannon never sends glyph probes or their status queries through tmux,
+even with one client and passthrough enabled: [tmux can deliver the reply to
+a different pane](https://github.com/tmux/tmux/issues/3068). Unknown support
+or no attached clients yields `false`. The explicit `NERD_FONT` override
+still takes precedence for Nerd Font sets.
 
 Reattaching does not update the pane process's inherited environment or reliably
 update tmux's global environment. Live client detection avoids those stale
@@ -549,10 +550,10 @@ PaintCannon does not inspect installed fonts or parse terminal configuration.
 Unknown support returns `false`; users can set `NERD_FONT=1` when they have
 configured a Nerd Font in a terminal without built-in symbols or protocol support.
 
-To verify tmux transport manually, run `bash scripts/test-font-probe-tmux.sh`
-from the repository root. It uses an isolated tmux server and a simulated
-terminal, cleans up on exit, and requires Python 3. It is not part of CI and
-does not test your actual terminal's glyph coverage.
+After building, run `bash scripts/test-font-probe-tmux.sh` from the repository
+root to verify that a background pane sends no glyph probes or status queries.
+It uses an isolated tmux server and a simulated foot terminal, cleans up on
+exit, and requires Python 3 and foot terminfo.
 
 After building, `bash scripts/test-font-changes-tmux.sh` tests live attach,
 detach, multiple clients, JavaScript change events, and actual border cells
@@ -600,8 +601,9 @@ both its terminal identity and `WT_SESSION` are recognized. If the table does
 not recognize the terminal, environment markers such as `VTE_VERSION` can
 establish legacy glyph support without identifying a particular application.
 Recognized terminals use their table entry; these fallback markers do not
-override it. If support remains unconfirmed, the Glyph Protocol probes a
-sextant and all four border corners. Unconfirmed support and stopped instances
+override it. Outside tmux, if support remains unconfirmed and the terminal
+supports APC, the Glyph Protocol probes a sextant and all four border corners.
+Unconfirmed support and stopped instances
 return `false`.
 
 The [Rust capability table](src/terminal_capabilities/terminals.rs) links to the
