@@ -378,6 +378,28 @@ pc.programStatusOSC.set({ state: "working", progress: 75, message: "Running test
 pc.programStatusOSC.set({ state: "done", message: "All tests passed" });
 ```
 
+PaintCannon exports the `ProgramStatus` type. The read-only `programStatusOSC`
+property exposes two functions:
+
+```ts
+export type ProgramStatus = {
+  id?: string;
+  title?: string;
+  message?: string;
+} & (
+  | { state: "idle" | "done" | "error"; kind?: never; progress?: never }
+  | { state: "working"; kind?: never; progress?: number }
+  | { state: "blocked"; kind?: "permission" | "question" | "auth"; progress?: number }
+);
+
+declare class PaintCannon {
+  readonly programStatusOSC: {
+    set: (status: ProgramStatus) => void;
+    clear: (id?: string) => void;
+  };
+}
+```
+
 Each `set(status: ProgramStatus)` replaces the entire record, including its
 message and progress. PaintCannon repeats the optional `programName` on each
 report. Use `idle` when ready for another instruction, or `error` on failure.
