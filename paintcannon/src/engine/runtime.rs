@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -251,6 +251,12 @@ fn apply_command_inner(
             state.capabilities = capabilities;
         }
         EngineCommand::ConfirmOsc52Support => state.osc52_advertised = true,
+        EngineCommand::ProgramStatus(sequence) => {
+            if stdout_is_terminal() {
+                let mut out = io::stdout().lock();
+                let _ = out.write_all(sequence.as_bytes()).and_then(|_| out.flush());
+            }
+        }
         EngineCommand::SetText { node, text } => {
             engine.set_text(node, text);
         }

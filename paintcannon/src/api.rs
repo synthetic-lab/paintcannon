@@ -24,6 +24,7 @@ use crate::native_event::{NativeEvent, NativeEventQueue};
 use crate::notifications::{
     NotificationCapability, NotificationOptions, NotificationSupport, Notifications,
 };
+use crate::program_status::{ProgramStatus, ProgramStatusReport};
 use crate::style::{
     parse_align_items, parse_border_style, parse_box_lengths, parse_cursor, parse_dimension,
     parse_display, parse_flex_direction, parse_flex_flow, parse_flex_shorthand, parse_flex_wrap,
@@ -130,10 +131,25 @@ pub struct PaintCannon {
     next_dom_id: u32,
     capabilities: CapabilityMonitor,
     notifications: Notifications,
+    program_status: ProgramStatus,
 }
 
 #[napi]
 impl PaintCannon {
+    #[napi]
+    pub fn set_program_status(&self, report: ProgramStatusReport) -> Result<()> {
+        self.send(EngineCommand::ProgramStatus(
+            self.program_status.set(report)?,
+        ))
+    }
+
+    #[napi]
+    pub fn clear_program_status(&self, id: Option<String>) -> Result<()> {
+        self.send(EngineCommand::ProgramStatus(ProgramStatus::clear(
+            id.as_deref(),
+        )?))
+    }
+
     #[napi]
     pub fn supports_rich_paste(&self) -> napi::bindgen_prelude::AsyncTask<RichPasteSupport> {
         napi::bindgen_prelude::AsyncTask::new(RichPasteSupport {
@@ -202,7 +218,9 @@ impl PaintCannon {
         capture_ctrl_c: Option<bool>,
         fps: Option<f64>,
         on_events_available: Function<'_, (), ()>,
+        program_name: Option<String>,
     ) -> Result<Self> {
+        let program_status = ProgramStatus::new(program_name)?;
         let fps = fps.unwrap_or(60.0);
         if !fps.is_finite() || fps <= 0.0 {
             return Err(Error::from_reason(format!(
@@ -267,6 +285,7 @@ impl PaintCannon {
             next_dom_id: 1,
             capabilities,
             notifications,
+            program_status,
         })
     }
 

@@ -60,6 +60,8 @@ const nativeBinding: NativeBinding = {
 };
 
 export interface PaintCannonOptions {
+  /** Stable application identifier for OSC 7501 reports. */
+  programName?: string;
   fps?: number;
   syntheticKeyupDelayMs?: number;
   forceCompatMode?: boolean;
@@ -68,6 +70,16 @@ export interface PaintCannonOptions {
   alternateScreen?: boolean;
   captureMouse?: boolean;
 }
+
+export type ProgramStatus = {
+  id?: string;
+  title?: string;
+  message?: string;
+} & (
+  | { state: "idle" | "done" | "error"; kind?: never; progress?: never }
+  | { state: "working"; kind?: never; progress?: number }
+  | { state: "blocked"; kind?: "permission" | "question" | "auth"; progress?: number }
+);
 
 export type AnimationFrameCallback = (timestamp: number) => void;
 export type CursorVisualPosition = NativeCursorVisualPosition;
@@ -768,6 +780,7 @@ export class PaintCannon {
       options.captureCtrlC ?? false,
       fps,
       () => this.handleNativeEventNotification(),
+      options.programName,
     );
     this.captureCtrlZ = options.captureCtrlZ ?? false;
     this.notifications = new NotificationController(this.binding);
@@ -950,6 +963,19 @@ export class PaintCannon {
     if (this.stopped) return Promise.resolve(false);
     return this.binding.supportsRichPaste();
   }
+
+  readonly programStatusOSC = {
+    /** Replace a status record (the root by default) using OSC 7501. */
+    set: (status: ProgramStatus): void => {
+      if (this.stopped) return;
+      this.binding.setProgramStatus(status);
+    },
+    /** Remove the record and all its descendants. Omit id to clear the entire tree. */
+    clear: (id?: string): void => {
+      if (this.stopped) return;
+      this.binding.clearProgramStatus(id);
+    },
+  };
 
   readonly font = {
     hasSymbolsForLegacyComputing: (): Promise<boolean> => {

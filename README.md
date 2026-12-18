@@ -124,6 +124,15 @@ PaintCannon will automatically render `<a>` tags in supported terminals using
 the OSC 8 clickable link standard, and will fall back to Markdown-style
 `[label](url)` rendering in unsupported terminals.
 
+#### Program status (OSC 7501)
+
+Use `pc.programStatusOSC.set({ state: "working", progress: 50 })` to report
+ongoing work to supporting terminals. Unlike a desktop notification, each update
+replaces the current status. See [program status](paintcannon/README.md#program-status-osc-7501)
+for blocked states, subtasks, and clearing records.
+
+Try `npm run demo:program-status` to send reports from clickable buttons.
+
 #### Desktop notifications
 
 Paintcannon attempts to detect various OSC standards for terminal
