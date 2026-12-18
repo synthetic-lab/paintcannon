@@ -286,7 +286,6 @@ impl InputReader {
                 queries.poll(
                     captured && io::stdout().is_terminal(),
                     &mut io::stdout().lock(),
-                    std::env::var_os("TMUX").is_some(),
                     Instant::now(),
                 );
             }
@@ -430,7 +429,7 @@ mod tests {
         })
         .unwrap();
         let mut bytes = Vec::new();
-        queries.poll(true, &mut bytes, false, now);
+        queries.poll(true, &mut bytes, now);
         let query = String::from_utf8(bytes).unwrap();
         let id = query
             .strip_prefix("\x1b]99;i=")
@@ -558,7 +557,6 @@ mod tests {
         parser.notification_queries.as_mut().unwrap().poll(
             true,
             &mut Vec::new(),
-            false,
             now + Duration::from_millis(100),
         );
         assert!(response.is_empty(), "pasted DA cannot complete the probe");
@@ -567,7 +565,6 @@ mod tests {
         parser.notification_queries.as_mut().unwrap().poll(
             true,
             &mut Vec::new(),
-            false,
             now + Duration::from_millis(199),
         );
         assert_eq!(response.try_recv().unwrap(), None);
@@ -593,7 +590,7 @@ mod tests {
             .notification_queries
             .as_mut()
             .unwrap()
-            .poll(true, &mut bytes, false, now);
+            .poll(true, &mut bytes, now);
         let query = String::from_utf8(bytes).unwrap();
         let id = query
             .strip_prefix("\x1b]99;i=")

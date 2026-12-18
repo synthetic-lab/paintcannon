@@ -81,9 +81,10 @@ const TERMINALS: &[Terminal] = &[
             // https://docs.otty.sh/vt/external-protocols
             kitty_clipboard_protocol: None,
             // OSC 9 (body) and 777 (title/body) both create desktop notifications.
-            // Shell-controlled notifications default to enabled. OSC 99 is queried.
+            // OSC 99 accepts title/body chunks and replacement IDs, not close.
+            // https://docs.otty.sh/vt/osc/osc-99
             // https://docs.otty.sh/terminal-features/notifications
-            notifications: NotificationProtocols::SIMPLE,
+            notifications: NotificationProtocols::OTTY,
             // Cmd-click also bypasses app mouse capture. Otty currently ships
             // on macOS; Linux and Windows are listed as in development.
             // https://docs.otty.sh/terminal-features/cursor-and-mouse
@@ -279,7 +280,7 @@ const TERMINALS: &[Terminal] = &[
             // https://www.celestialsoftware.net/version-history/
             kitty_clipboard_protocol: None,
             // OSC 9 and OSC 777 notifications were added in 14.03 (2026-08-20).
-            // Older releases lack these formats; OSC 99 is always queried.
+            // Older releases lack these formats; OSC 99 is not documented.
             // https://www.celestialsoftware.net/version-history/
             notifications: NotificationProtocols::SIMPLE,
             // 13.16 adds Go To URL and Ctrl-right-click to force the context menu;
@@ -334,6 +335,8 @@ const TERMINALS: &[Terminal] = &[
             kitty_clipboard_protocol: Some([1, 4, 0]),
             // Both OSC 9 and OSC 777 dispatch show_desktop_notification;
             // delivery can be disabled with desktop-notifications=false.
+            // 1.4 parses OSC 99 but does not deliver it.
+            // https://ghostty.org/docs/install/release-notes/1-4-0
             // https://github.com/ghostty-org/ghostty/blob/main/src/terminal/osc.zig
             // https://ghostty.org/docs/config/reference#desktop-notifications
             notifications: NotificationProtocols::SIMPLE,
@@ -428,9 +431,10 @@ const TERMINALS: &[Terminal] = &[
             // https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events
             kitty_clipboard_protocol: Some([0, 44, 1]),
             // handle_notification_cmd implements both legacy OSC 9 and 777;
-            // OSC 99 features are negotiated separately, never assumed here.
+            // OSC 99 supports body, close, sound, focus and expiry controls.
+            // https://sw.kovidgoyal.net/kitty/desktop-notifications/
             // https://github.com/kovidgoyal/kitty/blob/master/kitty/notifications.py
-            notifications: NotificationProtocols::SIMPLE,
+            notifications: NotificationProtocols::KITTY,
             // ctrl+shift+left is bound in both grabbed and ungrabbed modes:
             // https://sw.kovidgoyal.net/kitty/conf/#mouse-actions
             osc8: HyperlinkSupport::Supported {
@@ -481,9 +485,11 @@ const TERMINALS: &[Terminal] = &[
             // https://ubiquitty.org/control-codes/case/osc-kitty-clipboard/osc5522-4/?engine=ubiquitty
             kitty_clipboard_protocol: None,
             // Documents both OSC 9 messages and OSC 777;notify, delivered via
-            // foot.ini's notification command. OSC 99 is negotiated separately.
+            // foot.ini's notification command. foot also advertises OSC 99
+            // body, close, sound, focus and expiry controls.
+            // https://ubiquitty.org/control-codes/case/osc-kitty-notify/osc99-2/?engine=libghostty-vt
             // https://codeberg.org/dnkl/foot/src/branch/master/doc/foot-ctlseqs.7.scd
-            notifications: NotificationProtocols::SIMPLE,
+            notifications: NotificationProtocols::KITTY,
             // foot opens links with URL-mode jump labels, not a default mouse binding:
             // https://codeberg.org/dnkl/foot/src/branch/master/doc/foot.ini.5.scd (show-urls-launch)
             osc8: HyperlinkSupport::Supported {

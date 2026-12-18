@@ -211,13 +211,23 @@ mod tests {
         assert_eq!(out, b"\x1b]777;notify;title:injected;body line \x1b\\");
     }
     #[test]
-    fn kitty_encodes_text_and_preserves_complete_tmux_frames() {
+    fn kitty_tmux_frames_preserve_controls_without_requesting_replies() {
+        use crate::terminal_capabilities::{environment::Environment, Detection};
+        let kitty = Environment::from_pairs(&[("TERM", "xterm-kitty")]).capabilities();
+        let detection = Detection {
+            environment: std::sync::OnceLock::from(
+                Environment::from_pairs(&[]).with_clients(vec![kitty]),
+            ),
+            ..Detection::default()
+        };
+        let protocol = Protocol::Osc99(detection.notification_support().unwrap());
         let mut out = Vec::new();
         let mut request = options("hello", "world");
         request.silent = Some(true);
         request.require_interaction = true;
-        show(&mut out, Protocol::Osc99(FULL), true, "pc-1", &request).unwrap();
-        assert_eq!(out, b"\x1bPtmux;\x1b\x1b]99;i=pc-1:a=report:c=1:s=c2lsZW50:w=0:e=1:p=title:d=0;aGVsbG8=\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b]99;i=pc-1:a=report:c=1:s=c2lsZW50:w=0:e=1:p=body:d=1;d29ybGQ=\x1b\x1b\\\x1b\\");
+        show(&mut out, protocol, true, "pc-1", &request).unwrap();
+        assert_eq!(out, b"\x1bPtmux;\x1b\x1b]99;i=pc-1:a=-focus:s=c2lsZW50:w=0:e=1:p=title:d=0;aGVsbG8=\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b]99;i=pc-1:a=-focus:s=c2lsZW50:w=0:e=1:p=body:d=1;d29ybGQ=\x1b\x1b\\\x1b\\");
+        assert!(protocol.supports_close());
     }
     #[test]
     fn kitty_chunks_large_payloads_and_only_finishes_the_last_chunk() {
@@ -231,6 +241,7 @@ mod tests {
         )
         .unwrap();
         let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(":a=report:c=1:"));
         assert_eq!(out.matches("d=1").count(), 1);
         assert!(out.split("\x1b\\").all(|chunk| chunk.len() < 4096));
     }

@@ -1,15 +1,14 @@
-//! OSC 99 negotiation, consumed by the existing terminal input reader.
+//! OSC 99 negotiation on direct connections and one-way delivery under tmux.
 //! https://sw.kovidgoyal.net/kitty/desktop-notifications/#querying-for-support
 use crossbeam_channel::{bounded, select_biased, Receiver, Sender};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-use crate::terminal::encode_tmux_passthrough;
-use crate::terminal_capabilities::Detection;
+use crate::terminal_capabilities::{Detection, Osc99};
 
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Only features advertised by the terminal, not inferred from its product name.
+/// Features available for the current connection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Support {
     pub(crate) body: bool,
@@ -21,13 +20,35 @@ pub(crate) struct Support {
     pub(crate) expiry: bool,
 }
 
+impl Support {
+    fn for_tmux(support: Osc99) -> Option<Self> {
+        match support {
+            Osc99::Unconfirmed => None,
+            Osc99::TitleAndBody => Some(Self {
+                body: true,
+                ..Self::default()
+            }),
+            Osc99::WithControls => Some(Self {
+                body: true,
+                close: true,
+                focus: true,
+                silent: true,
+                expiry: true,
+                ..Self::default()
+            }),
+        }
+    }
+}
+
 impl Detection {
     pub(crate) fn notification_support(&self) -> Option<Support> {
         *self.notification_support.get_or_init(|| {
-            // Multiplexed replies have a request ID, but no client identity.
-            // One reply cannot certify support in every attached tmux client.
-            if !self.environment().has_single_terminal() {
-                return None;
+            // tmux cannot route passthrough replies back to the requesting pane.
+            // Never request a probe, heartbeat, click or close report through it.
+            // https://github.com/tmux/tmux/issues/3068
+            let environment = self.environment();
+            if environment.in_tmux() {
+                return Support::for_tmux(environment.capabilities().notifications.osc99);
             }
             let queries = self.notification_queries.as_ref()?;
             let (reply, response) = bounded(1);
@@ -91,7 +112,7 @@ impl Queries {
         self.pending.is_some() || !self.incoming.is_empty()
     }
 
-    pub(crate) fn poll(&mut self, enabled: bool, out: &mut impl Write, tmux: bool, now: Instant) {
+    pub(crate) fn poll(&mut self, enabled: bool, out: &mut impl Write, now: Instant) {
         if self
             .pending
             .as_ref()
@@ -109,7 +130,7 @@ impl Queries {
             }
             self.next_id += 1;
             let id = format!("{}-{}", self.namespace, self.next_id);
-            if write_query(out, &id, tmux).is_err() {
+            if write_query(out, &id).is_err() {
                 let _ = request.reply.try_send(None);
                 return;
             }
@@ -151,14 +172,8 @@ impl Queries {
     }
 }
 
-fn write_query(out: &mut impl Write, id: &str, tmux: bool) -> io::Result<()> {
-    // Both query and heartbeat must reach the outer terminal, not tmux itself.
-    let bytes = format!("\x1b]99;i={id}:p=?;\x1b\\\x1b[c");
-    if tmux {
-        encode_tmux_passthrough(out, bytes.as_bytes())?;
-    } else {
-        out.write_all(bytes.as_bytes())?;
-    }
+fn write_query(out: &mut impl Write, id: &str) -> io::Result<()> {
+    write!(out, "\x1b]99;i={id}:p=?;\x1b\\\x1b[c")?;
     out.flush()
 }
 
@@ -252,17 +267,59 @@ mod tests {
     }
 
     #[test]
-    fn multiple_or_detached_tmux_clients_are_not_certified_by_one_reply() {
+    fn direct_kitty_uses_the_reply_instead_of_the_tmux_feature_table() {
+        let (tx, requests) = bounded::<Request>(1);
+        let detection = Detection {
+            environment: OnceLock::from(Environment::from_pairs(&[("TERM", "xterm-kitty")])),
+            notification_queries: Some(tx),
+            ..Detection::default()
+        };
+        let caller = std::thread::spawn(move || detection.notification_support());
+        let request = requests.recv_timeout(QUERY_TIMEOUT).unwrap();
+        request.reply.send(None).unwrap();
+        assert_eq!(caller.join().unwrap(), None);
+    }
+
+    #[test]
+    fn tmux_uses_only_common_one_way_features_without_queuing_a_probe() {
         let kitty = Environment::from_pairs(&[("TERM", "xterm-kitty")]).capabilities();
-        for clients in [vec![], vec![kitty, kitty]] {
+        let foot = Environment::from_pairs(&[("TERM", "foot")]).capabilities();
+        let ghostty = Environment::from_pairs(&[("TERM", "xterm-ghostty")]).capabilities();
+        let otty = Environment::from_pairs(&[("TERM_PROGRAM", "otty")]).capabilities();
+        let basic = Support {
+            body: true,
+            ..Support::default()
+        };
+        let controls = Support {
+            close: true,
+            silent: true,
+            expiry: true,
+            focus: true,
+            ..basic
+        };
+        for (clients, expected) in [
+            (vec![kitty], Some(controls)),
+            (vec![foot], Some(controls)),
+            (vec![otty], Some(basic)),
+            (vec![kitty, foot], Some(controls)),
+            (vec![otty, kitty], Some(basic)),
+            (vec![kitty, ghostty], None),
+            (vec![ghostty], None),
+            (vec![Default::default()], None),
+            (vec![], None),
+        ] {
             let (tx, requests) = bounded(1);
             let detection = Detection {
                 environment: OnceLock::from(Environment::from_pairs(&[]).with_clients(clients)),
                 notification_queries: Some(tx),
                 ..Detection::default()
             };
-            assert_eq!(detection.notification_support(), None);
-            assert!(requests.is_empty());
+            let support = detection.notification_support();
+            assert!(
+                requests.is_empty(),
+                "tmux must not queue an OSC 99 query or heartbeat"
+            );
+            assert_eq!(support, expected);
         }
     }
 
@@ -288,14 +345,8 @@ mod tests {
     #[test]
     fn query_and_heartbeat_reach_the_same_endpoint() {
         let mut out = Vec::new();
-        write_query(&mut out, "pc-test", false).unwrap();
+        write_query(&mut out, "pc-test").unwrap();
         assert_eq!(out, b"\x1b]99;i=pc-test:p=?;\x1b\\\x1b[c");
-        out.clear();
-        write_query(&mut out, "pc-test", true).unwrap();
-        assert_eq!(
-            out,
-            b"\x1bPtmux;\x1b\x1b]99;i=pc-test:p=?;\x1b\x1b\\\x1b\x1b[c\x1b\\"
-        );
     }
 
     #[test]
@@ -357,7 +408,7 @@ mod tests {
             reply,
         })
         .unwrap();
-        queries.poll(true, &mut Vec::new(), false, now);
+        queries.poll(true, &mut Vec::new(), now);
         (queries.pending.as_ref().unwrap().id.clone(), rx)
     }
 
@@ -366,7 +417,7 @@ mod tests {
         let (tx, mut queries) = Queries::new();
         let now = Instant::now();
         let (old, rx) = begin(&mut queries, &tx, now);
-        queries.poll(true, &mut Vec::new(), false, now + QUERY_TIMEOUT);
+        queries.poll(true, &mut Vec::new(), now + QUERY_TIMEOUT);
         assert_eq!(rx.try_recv().unwrap(), None);
         let (id, rx) = begin(&mut queries, &tx, now + QUERY_TIMEOUT);
         assert_ne!(id, old);
@@ -390,14 +441,9 @@ mod tests {
             } else {
                 now + QUERY_TIMEOUT
             };
-            queries.poll(
-                true,
-                &mut Vec::new(),
-                false,
-                deadline - Duration::from_millis(1),
-            );
+            queries.poll(true, &mut Vec::new(), deadline - Duration::from_millis(1));
             assert!(rx.is_empty());
-            queries.poll(true, &mut Vec::new(), false, deadline);
+            queries.poll(true, &mut Vec::new(), deadline);
             assert_eq!(rx.try_recv().unwrap(), None);
         }
     }
@@ -413,7 +459,7 @@ mod tests {
         })
         .unwrap();
         let mut out = Vec::new();
-        queries.poll(false, &mut out, false, now);
+        queries.poll(false, &mut out, now);
         assert!(out.is_empty());
         assert_eq!(rx.try_recv().unwrap(), None);
         let (reply, rx) = bounded(1);
@@ -422,7 +468,7 @@ mod tests {
             reply,
         })
         .unwrap();
-        queries.poll(true, &mut &mut [][..], false, now);
+        queries.poll(true, &mut &mut [][..], now);
         assert_eq!(rx.try_recv().unwrap(), None);
     }
 }

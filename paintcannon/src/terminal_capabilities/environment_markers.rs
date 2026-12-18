@@ -35,7 +35,7 @@ pub(super) const MARKERS: &[EnvironmentMarker] = &[
                 osc52: true,
                 // https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events
                 kitty_clipboard_protocol: true,
-                notifications: super::NotificationProtocols::SIMPLE,
+                notifications: super::NotificationProtocols::KITTY,
                 osc8: HyperlinkCapability::Confirmed {
                     open_hint: "Ctrl-Shift-Click to open",
                 },

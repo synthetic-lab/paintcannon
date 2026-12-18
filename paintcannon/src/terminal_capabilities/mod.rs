@@ -8,6 +8,6 @@ mod ssh;
 mod terminals;
 mod tmux;
 
-pub(crate) use capabilities::{Capabilities, HyperlinkCapability, NotificationProtocols};
+pub(crate) use capabilities::{Capabilities, HyperlinkCapability, NotificationProtocols, Osc99};
 pub(crate) use detection::Detection;
 pub(crate) use monitor::CapabilityMonitor;

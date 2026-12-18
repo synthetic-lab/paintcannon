@@ -482,7 +482,7 @@ mod tests {
                 osc52: matches!(name, "KITTY_WINDOW_ID" | "WT_SESSION"),
                 kitty_clipboard_protocol: name == "KITTY_WINDOW_ID",
                 notifications: match name {
-                    "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
+                    "KITTY_WINDOW_ID" => super::super::NotificationProtocols::KITTY,
                     "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
                     _ => Default::default(),
                 },
@@ -552,10 +552,9 @@ mod tests {
                 Some(vec![Capabilities {
                     osc52: supports_apc,
                     kitty_clipboard_protocol: false,
-                    notifications: if report.starts_with("WezTerm ")
-                        || report.starts_with("ghostty ")
-                        || report.starts_with("foot(")
-                    {
+                    notifications: if report.starts_with("foot(") {
+                        super::super::NotificationProtocols::KITTY
+                    } else if report.starts_with("WezTerm ") || report.starts_with("ghostty ") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {
                         Default::default()

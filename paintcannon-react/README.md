@@ -316,8 +316,9 @@ for options, events, replacement, and dismissal limitations.
 
 Use `await paintCannon.Notification.supportsClose()` to decide whether to render a
 dismiss button. Permission to deliver notifications does not imply dismissal
-support. OSC 99 features, including dismissal, are queried from the terminal at
-runtime. OSC 9/777 and the macOS command fallback cannot dismiss notifications
+support. Core queries OSC 99 features directly outside tmux. Inside tmux, it uses
+the known features shared by attached clients and disables click and dismissal
+reports. OSC 9/777 and the macOS command fallback cannot dismiss notifications
 programmatically; Otty's current acknowledgement also does not advertise dismissal.
 
 ## Core Runtime
