@@ -34,9 +34,10 @@ fn write_sequence(out: &mut impl Write, sequence: &[u8], tmux: bool) -> io::Resu
 #[derive(Default)]
 pub(crate) struct PasteMode {
     tmux: bool,
+    // None until the capability monitor has inspected the live tmux clients.
+    tmux_support: Option<bool>,
     unfocused: bool,
-    queried: bool,
-    blocked: bool,
+    initialized: bool,
     pub(crate) enabled: bool,
     support: Arc<Support>,
 }
@@ -53,41 +54,64 @@ impl PasteMode {
         Arc::clone(&self.support)
     }
 
-    pub(crate) fn query(&mut self, out: &mut impl Write) -> io::Result<()> {
-        self.query_with_tmux_setup(out, tmux::prepare_rich_paste)
+    pub(crate) fn set_tmux_support(&mut self, supported: bool) {
+        if self.tmux && self.tmux_support != Some(supported) {
+            self.tmux_support = Some(supported);
+            self.initialized = false;
+            if !supported {
+                self.support.set(Some(false));
+            }
+        }
     }
 
-    fn query_with_tmux_setup(
+    pub(crate) fn activate(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.activate_with_tmux_setup(out, tmux::prepare_rich_paste)
+    }
+
+    fn activate_with_tmux_setup(
         &mut self,
         out: &mut impl Write,
         prepare_tmux: impl FnOnce() -> bool,
     ) -> io::Result<()> {
-        if !self.queried && !self.unfocused && !self.blocked {
-            // Passthrough affects every pane sharing the outer terminal. Require
-            // focus reports and a way to reset the mode even after our pane is hidden.
-            if self.tmux && !prepare_tmux() {
-                self.blocked = true;
+        if self.initialized || self.unfocused {
+            return Ok(());
+        }
+        if self.tmux {
+            // Passthrough cannot route a DECRQM reply back to this pane. Use the
+            // live client table instead, even when there is only one client.
+            // https://github.com/tmux/tmux/issues/3068
+            let Some(supported) = self.tmux_support else {
+                return Ok(());
+            };
+            if !supported || !prepare_tmux() {
                 self.support.set(Some(false));
+                if self.enabled {
+                    self.deactivate(out)?;
+                }
+                self.initialized = true;
                 return Ok(());
             }
-            self.support.set(None);
-            if let Err(error) =
-                write_sequence(out, protocol::QUERY, self.tmux).and_then(|()| out.flush())
-            {
-                self.support.set(Some(false));
-                return Err(error);
-            }
-            self.queried = true;
+            self.initialized = true;
+            let result = write_sequence(out, protocol::ENABLE, true).and_then(|()| out.flush());
+            self.enabled = result.is_ok();
+            self.support.set(Some(self.enabled));
+            return result;
         }
-        Ok(())
+        self.support.set(None);
+        let result = out.write_all(protocol::QUERY).and_then(|()| out.flush());
+        self.initialized = result.is_ok();
+        if result.is_err() {
+            self.support.set(Some(false));
+        }
+        result
     }
 
     pub(crate) fn report(&mut self, status: u8, out: &mut impl Write) -> io::Result<()> {
-        if !self.queried {
+        if self.tmux || !self.initialized {
             return Ok(());
         }
         let result = if status == 2 {
-            write_sequence(out, protocol::ENABLE, self.tmux).and_then(|()| out.flush())
+            out.write_all(protocol::ENABLE).and_then(|()| out.flush())
         } else {
             Ok(())
         };
@@ -106,20 +130,18 @@ impl PasteMode {
             self.unfocused = !focused;
             // Passthrough changes the outer terminal's mode, not a pane-local mode.
             // Release even an inherited mode so other panes can paste normally.
-            if self.tmux && !focused && (self.queried || self.enabled) {
+            if self.tmux && !focused && self.enabled {
                 return self.deactivate(out);
             }
             // Another program may have reset the mode while we were unfocused.
-            // Re-query on focus return; ignore outstanding replies while blurred.
-            self.queried = false;
-            self.blocked = false;
+            // Reinitialize on focus return; ignore direct replies while blurred.
+            self.initialized = false;
         }
         Ok(())
     }
 
     fn deactivate(&mut self, out: &mut impl Write) -> io::Result<()> {
-        self.queried = false;
-        self.blocked = false;
+        self.initialized = false;
         self.enabled = false;
         // Always leave normal paste behind, including a mode inherited from a
         // crashed process, an unanswered query, or a partially failed write.

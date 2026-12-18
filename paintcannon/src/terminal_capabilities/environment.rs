@@ -84,6 +84,15 @@ pub(crate) struct Environment {
     platform: ClientPlatform,
 }
 
+fn terminal_version(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.trim_start_matches('v').split(['.', '-', '+', ' ']);
+    Some([
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next().unwrap_or("0").parse().ok()?,
+    ])
+}
+
 impl Environment {
     pub(crate) fn current() -> Self {
         let mut environment = Self {
@@ -166,6 +175,8 @@ impl Environment {
                     .unwrap_or_default(),
                 local: !clients.is_empty() && clients.iter().all(|client| client.local),
                 osc52: !clients.is_empty() && clients.iter().all(|client| client.osc52),
+                kitty_clipboard_protocol: !clients.is_empty()
+                    && clients.iter().all(|client| client.kitty_clipboard_protocol),
                 supports_apc: !clients.is_empty()
                     && clients.iter().all(|client| client.supports_apc),
                 osc8: match clients.as_slice() {
@@ -195,6 +206,13 @@ impl Environment {
             return Capabilities {
                 notifications: terminal.capabilities.notifications,
                 osc52: terminal.capabilities.osc52,
+                kitty_clipboard_protocol: terminal
+                    .capabilities
+                    .kitty_clipboard_protocol
+                    .is_some_and(|minimum| {
+                        terminal_version(self.get("TERM_PROGRAM_VERSION"))
+                            .is_none_or(|version| version >= minimum)
+                    }),
                 local: self.client_platform() != ClientPlatform::Unknown,
                 osc8: resolve_hyperlink_support(terminal.capabilities.osc8, self.client_platform()),
                 supports_apc: terminal.capabilities.supports_apc,
@@ -734,6 +752,7 @@ mod tests {
                         .capabilities(),
                     Capabilities {
                         osc52: term != "rxvt-unicode-256color",
+                        kitty_clipboard_protocol: matches!(term, "xterm-ghostty" | "xterm-kitty"),
                         notifications: match term {
                             "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                                 super::super::NotificationProtocols::SIMPLE,
@@ -794,6 +813,7 @@ mod tests {
                 env.capabilities(),
                 Capabilities {
                     osc52: true,
+                    kitty_clipboard_protocol: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: false,
                     supports_apc: true,
@@ -849,6 +869,7 @@ mod tests {
                     env.capabilities(),
                     Capabilities {
                         osc52: marker.0 == "KITTY_WINDOW_ID",
+                        kitty_clipboard_protocol: marker.0 == "KITTY_WINDOW_ID",
                         notifications: match marker.0 {
                             "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
                             "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
@@ -912,6 +933,7 @@ mod tests {
                 env.capabilities(),
                 Capabilities {
                     osc52: true,
+                    kitty_clipboard_protocol: matches!(term, "xterm-ghostty" | "xterm-kitty"),
                     notifications: match term {
                         "xterm-ghostty" | "wezterm" | "xterm-kitty" | "rio" =>
                             super::super::NotificationProtocols::SIMPLE,
@@ -966,6 +988,7 @@ mod tests {
                 env.capabilities(),
                 Capabilities {
                     osc52: matches!(program, "WezTerm" | "ghostty" | "unrecognized"),
+                    kitty_clipboard_protocol: matches!(program, "ghostty" | "unrecognized"),
                     notifications: if matches!(program, "WezTerm" | "ghostty" | "unrecognized") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {
@@ -1013,6 +1036,7 @@ mod tests {
                 env.capabilities(),
                 Capabilities {
                     osc52: matches!(program, "WezTerm" | "ghostty" | "vscode"),
+                    kitty_clipboard_protocol: program == "ghostty",
                     notifications: if matches!(program, "WezTerm" | "ghostty") {
                         super::super::NotificationProtocols::SIMPLE
                     } else {

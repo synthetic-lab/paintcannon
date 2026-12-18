@@ -9,13 +9,18 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const PROGRAM_VARS: [&str; 2] = ["TERM_PROGRAM", "TERM_PROGRAM_VERSION"];
+
 fn client_format() -> String {
     // W/P loops include linked windows: every client whose session contains this
     // pane matters, even if the pane isn't currently the client's active window.
     let mut format =
         "#{client_control_mode}\t#{W:#{P:#{pane_id} }}\t#{client_termname}\t#{client_termtype}"
             .to_string();
-    for name in std::iter::once("TERM_PROGRAM").chain(MARKERS.iter().map(|marker| marker.name)) {
+    for name in PROGRAM_VARS
+        .into_iter()
+        .chain(MARKERS.iter().map(|marker| marker.name))
+    {
         // I/e reads the attached client's environment (added after tmux 3.7), unlike a bare
         // #{TERM_PROGRAM}, which reads the stale session/global environment.
         // Older tmux leaves these fields empty; client_termname and client_termtype
@@ -44,7 +49,8 @@ fn parse_clients(
     mut uses_ssh: impl FnMut(u32) -> Option<bool>,
 ) -> Option<Vec<Capabilities>> {
     let mut clients = Vec::new();
-    let features_index = 5 + MARKERS.len();
+    let markers_start = 4 + PROGRAM_VARS.len();
+    let features_index = markers_start + MARKERS.len();
     for line in output.lines() {
         let fields: Vec<_> = line.split('\t').collect();
         if fields.len() != features_index + 2
@@ -57,20 +63,28 @@ fn parse_clients(
         if fields[0] == "1" || !fields[1].split_whitespace().any(|id| id == pane) {
             continue;
         }
+        // XTVERSION examples: "ghostty 1.4.0", "kitty(0.44.1)".
+        // https://github.com/tmux/tmux/blob/3.7/tty-keys.c#L1607-L1669
+        let (name, version) = fields[3].split_once([' ', '(']).unwrap_or((fields[3], ""));
         let program = if fields[4].is_empty() {
-            // tmux records XTVERSION replies such as "WezTerm 20240203-..." and
-            // "foot(1.18.0)". Match the product through the same terminal table.
-            // Unknown product names remain unknown, even if a version is present.
-            // https://github.com/tmux/tmux/blob/3.7/tty-keys.c#L1607-L1669
-            fields[3].split([' ', '(']).next().unwrap_or("")
+            name
         } else {
             fields[4]
         };
-        let mut pairs = vec![("TERM", fields[2]), ("TERM_PROGRAM", program)];
+        let version = if program.eq_ignore_ascii_case(name) && !version.is_empty() {
+            version.trim_end_matches(')')
+        } else {
+            fields[5]
+        };
+        let mut pairs = vec![
+            ("TERM", fields[2]),
+            ("TERM_PROGRAM", program),
+            ("TERM_PROGRAM_VERSION", version),
+        ];
         let client_environment = MARKERS
             .iter()
             .map(|marker| marker.name)
-            .zip(fields[5..features_index].iter().copied());
+            .zip(fields[markers_start..features_index].iter().copied());
         pairs.extend(client_environment);
         // tmux only tells us which clients to check for SSH. Local clients use
         // the host OS; neither TERM nor a terminal version report identifies it.
@@ -155,7 +169,9 @@ mod tests {
 
     fn client_with_environment(panes: &str, term: &str, environment: &[(&str, &str)]) -> String {
         let mut fields = vec!["0", panes, term, ""];
-        for name in std::iter::once("TERM_PROGRAM").chain(MARKERS.iter().map(|marker| marker.name))
+        for name in PROGRAM_VARS
+            .into_iter()
+            .chain(MARKERS.iter().map(|marker| marker.name))
         {
             fields.push(
                 environment
@@ -291,6 +307,60 @@ mod tests {
     }
 
     #[test]
+    fn rich_paste_requires_every_live_client_to_support_paste_events() {
+        let ghostty = client("%1 ", "xterm-ghostty", "");
+        let kitty = client("%1 ", "xterm-kitty", "");
+        let foot = client("%1 ", "foot", "");
+        let unknown = client("%1 ", "xterm-256color", "");
+        for (output, expected) in [
+            (String::new(), false),
+            (ghostty.clone(), true),
+            (kitty.clone(), true),
+            (foot.clone(), false),
+            (ghostty.clone() + &kitty, true),
+            (ghostty.clone() + &foot, false),
+            (kitty + &unknown, false),
+            (ghostty + &client("%2 ", "foot", ""), true),
+        ] {
+            let clients = parse_clients(&output, "%1").unwrap();
+            let pane = Environment::from_pairs(&[("TERM", "xterm-kitty")]).with_clients(clients);
+            assert_eq!(
+                pane.capabilities().kitty_clipboard_protocol,
+                expected,
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn rich_paste_checks_known_versions_from_xtversion_or_client_environment() {
+        for (program, version, expected) in [
+            ("ghostty", "1.3.9", false),
+            ("ghostty", "1.4.0", true),
+            ("ghostty", "1.10.0", true),
+            ("kitty", "0.44.0", false),
+            ("kitty", "0.44.1", true),
+            ("kitty", "0.45.0", true),
+            ("foot", "1.28.0", false),
+        ] {
+            let environment = client_with_environment(
+                "%1 ",
+                "xterm-256color",
+                &[("TERM_PROGRAM", program), ("TERM_PROGRAM_VERSION", version)],
+            );
+            let report = client("%1 ", "xterm-256color", "").replacen(
+                "xterm-256color\t",
+                &format!("xterm-256color\t{program}({version})"),
+                1,
+            );
+            for output in [environment, report] {
+                let parsed = parse_clients(&output, "%1").unwrap();
+                assert_eq!(parsed[0].kitty_clipboard_protocol, expected, "{output}");
+            }
+        }
+    }
+
+    #[test]
     fn live_client_apc_support_does_not_enable_glyph_passthrough() {
         for (program, expected) in [
             ("", false),
@@ -336,6 +406,7 @@ mod tests {
             Some(vec![
                 Capabilities {
                     osc52: true,
+                    kitty_clipboard_protocol: true,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: true,
                     osc8: HyperlinkCapability::Confirmed {
@@ -347,6 +418,7 @@ mod tests {
                 },
                 Capabilities {
                     osc52: true,
+                    kitty_clipboard_protocol: false,
                     notifications: super::super::NotificationProtocols::SIMPLE,
                     local: true,
                     osc8: HyperlinkCapability::Confirmed {
@@ -408,6 +480,7 @@ mod tests {
         ] {
             let expected = Capabilities {
                 osc52: matches!(name, "KITTY_WINDOW_ID" | "WT_SESSION"),
+                kitty_clipboard_protocol: name == "KITTY_WINDOW_ID",
                 notifications: match name {
                     "KITTY_WINDOW_ID" => super::super::NotificationProtocols::SIMPLE,
                     "KONSOLE_DBUS_SESSION" => super::super::NotificationProtocols::URXVT,
@@ -438,13 +511,14 @@ mod tests {
     fn client_format_queries_shared_markers_in_parser_order() {
         let format = client_format();
         let fields: Vec<_> = format.split('\t').collect();
-        assert_eq!(fields.len(), 7 + MARKERS.len());
+        assert_eq!(fields.len(), 8 + MARKERS.len());
         assert_eq!(fields[4], "#{I/e:TERM_PROGRAM}");
+        assert_eq!(fields[5], "#{I/e:TERM_PROGRAM_VERSION}");
         for (index, marker) in MARKERS.iter().enumerate() {
-            assert_eq!(fields[5 + index], format!("#{{I/e:{}}}", marker.name));
+            assert_eq!(fields[6 + index], format!("#{{I/e:{}}}", marker.name));
         }
-        assert_eq!(fields[5 + MARKERS.len()], "#{client_termfeatures}");
-        assert_eq!(fields[6 + MARKERS.len()], "#{client_pid}");
+        assert_eq!(fields[6 + MARKERS.len()], "#{client_termfeatures}");
+        assert_eq!(fields[7 + MARKERS.len()], "#{client_pid}");
     }
 
     #[test]
@@ -477,6 +551,7 @@ mod tests {
                 parse_clients(&output, "%1"),
                 Some(vec![Capabilities {
                     osc52: supports_apc,
+                    kitty_clipboard_protocol: false,
                     notifications: if report.starts_with("WezTerm ")
                         || report.starts_with("ghostty ")
                         || report.starts_with("foot(")

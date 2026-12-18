@@ -17,6 +17,8 @@ pub(crate) struct Capabilities {
     pub(crate) osc8: HyperlinkCapability,
     /// Clipboard writes are expected to work with the terminal's default settings.
     pub(crate) osc52: bool,
+    /// Mode 5522 paste events and OSC 5522 reads, independent of OSC 52 writes.
+    pub(crate) kitty_clipboard_protocol: bool,
     pub(crate) notifications: NotificationProtocols,
     /// Local desktop commands must never target an SSH server's desktop.
     pub(crate) local: bool,

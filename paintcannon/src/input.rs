@@ -54,7 +54,7 @@ pub(crate) struct TerminalInput {
     mouse_capture_enabled: Arc<Mutex<bool>>,
     focus_change_enabled: Arc<Mutex<bool>>,
     bracketed_paste_enabled: Arc<Mutex<bool>>,
-    clipboard_mode: Arc<Mutex<crate::clipboard::PasteMode>>,
+    pub(crate) clipboard_mode: Arc<Mutex<crate::clipboard::PasteMode>>,
     terminal_captured: Arc<Mutex<bool>>,
     thread: JoinHandle<()>,
 }
@@ -190,7 +190,7 @@ impl TerminalInput {
                             let mut stdout = io::stdout().lock();
                             let _ = mode
                                 .set_focused(thread_focused.load(Ordering::Relaxed), &mut stdout);
-                            let _ = mode.query(&mut stdout);
+                            let _ = mode.activate(&mut stdout);
                             clipboard_enabled = mode.enabled;
                         }
                     }

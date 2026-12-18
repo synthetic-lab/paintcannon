@@ -252,6 +252,7 @@ impl PaintCannon {
         let capabilities = CapabilityMonitor::start(
             input.as_ref().map(TerminalInput::glyph_queries),
             input.as_ref().map(TerminalInput::notification_queries),
+            input.as_ref().map(|input| input.clipboard_mode.clone()),
             tx.clone(),
             events.clone(),
             engine_event_notifier,
