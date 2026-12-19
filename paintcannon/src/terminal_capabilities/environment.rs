@@ -159,6 +159,16 @@ impl Environment {
         self.values.get("NERD_FONT").map(|value| value != "0")
     }
 
+    fn terminal_capabilities(&self) -> Option<terminals::TerminalCapabilities> {
+        let program = self.get("TERM_PROGRAM");
+        if program.eq_ignore_ascii_case("ghostty") && !self.get("HC_TERMINAL_ID").is_empty() {
+            return Some(terminals::HERDR_DESKTOP);
+        }
+        terminals::from_term_program(program)
+            .or_else(|| terminals::from_term(self.get("TERM")))
+            .map(|terminal| terminal.capabilities)
+    }
+
     pub(crate) fn capabilities(&self) -> Capabilities {
         if let Some(clients) = &self.clients {
             // Never use the pane's inherited terminal identifiers or markers:
@@ -196,24 +206,21 @@ impl Environment {
         }
         // A recognized terminal is authoritative, even for unconfirmed capabilities.
         // SSH may only forward TERM, so check both identifiers before other signals.
-        if let Some(terminal) = terminals::from_term_program(self.get("TERM_PROGRAM"))
-            .or_else(|| terminals::from_term(self.get("TERM")))
-        {
+        if let Some(terminal) = self.terminal_capabilities() {
             return Capabilities {
-                notifications: terminal.capabilities.notifications,
-                osc52: terminal.capabilities.osc52,
-                kitty_clipboard_protocol: terminal
-                    .capabilities
-                    .kitty_clipboard_protocol
-                    .is_some_and(|minimum| {
+                notifications: terminal.notifications,
+                osc52: terminal.osc52,
+                kitty_clipboard_protocol: terminal.kitty_clipboard_protocol.is_some_and(
+                    |minimum| {
                         terminal_version(self.get("TERM_PROGRAM_VERSION"))
                             .is_none_or(|version| version >= minimum)
-                    }),
+                    },
+                ),
                 local: self.client_platform() != ClientPlatform::Unknown,
-                osc8: resolve_hyperlink_support(terminal.capabilities.osc8, self.client_platform()),
-                supports_apc: terminal.capabilities.supports_apc,
-                nerd_font: terminal.capabilities.nerd_font,
-                symbols_for_legacy_computing: terminal.capabilities.symbols_for_legacy_computing,
+                osc8: resolve_hyperlink_support(terminal.osc8, self.client_platform()),
+                supports_apc: terminal.supports_apc,
+                nerd_font: terminal.nerd_font,
+                symbols_for_legacy_computing: terminal.symbols_for_legacy_computing,
             };
         }
 
@@ -234,6 +241,45 @@ mod tests {
         compositor: Compositor::Headless,
         host: LinuxHost::Native,
     };
+
+    #[test]
+    fn herdr_desktop_reports_ghostty_but_has_its_own_capabilities() {
+        let identity = [
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "ghostty"),
+            ("TERM_PROGRAM_VERSION", "1.3.2-dev"),
+            ("HC_TERMINAL_ID", "t14"),
+        ];
+        for (platform, open_hint) in [
+            (LINUX, "Ctrl-Click to open"),
+            (ClientPlatform::MacOs, "Cmd-Click to open"),
+            (
+                ClientPlatform::Unknown,
+                "Ctrl-Click to open (Cmd-Click on macOS)",
+            ),
+        ] {
+            let env = Environment::from_pairs(&identity).with_platform(platform);
+            assert_eq!(
+                env.capabilities(),
+                Capabilities {
+                    osc8: HyperlinkCapability::Confirmed { open_hint },
+                    osc52: true,
+                    kitty_clipboard_protocol: false,
+                    notifications: super::super::NotificationProtocols::NONE,
+                    local: platform != ClientPlatform::Unknown,
+                    supports_apc: true,
+                    nerd_font: true,
+                    symbols_for_legacy_computing: false,
+                }
+            );
+        }
+
+        let ghostty = Environment::from_pairs(&identity[..3]).capabilities();
+        assert!(ghostty.notifications.osc777);
+        assert!(ghostty.symbols_for_legacy_computing);
+        let tui = Environment::from_pairs(&[("TERM_PROGRAM", "herdr"), ("HERDR_PANE_ID", "1")]);
+        assert_eq!(tui.capabilities(), Capabilities::default());
+    }
 
     #[test]
     fn linux_detects_wsl_independently_of_the_compositor() {
