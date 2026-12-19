@@ -231,8 +231,9 @@ delivers an in-memory file (for example, `clipboard.png`) through the same `clip
 API. It selects one image format, preferring PNG; alternate formats of the same image do not
 produce duplicate files. Image pastes still have empty text data.
 
-When Kitty paste is inactive, **Ctrl-V** or **Ctrl-Shift-V** can paste an image from
-the local clipboard. The terminal must forward the keystroke. If it handles the shortcut
+When Kitty paste is inactive, **Ctrl-V**, **Ctrl-Shift-V**, or **Command-V** (macOS)
+can paste an image from the local clipboard. The terminal must forward the
+keystroke. If it handles the shortcut
 itself and sends nothing to the application, PaintCannon cannot detect the paste.
 PaintCannon only requests an image when a `paste` listener is present and the
 `keydown` wasn't canceled with `preventDefault()`. An empty or text-only clipboard

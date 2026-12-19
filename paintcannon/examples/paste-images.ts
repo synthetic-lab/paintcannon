@@ -99,8 +99,10 @@ function tick(): void {
 tick();
 
 const richPasteSupported = await pc.supportsRichPaste();
+const shortcuts =
+  os.platform() === "darwin" ? "Command-V / Ctrl-V / Ctrl-Shift-V" : "Ctrl-V / Ctrl-Shift-V";
 capabilityText.nodeValue = richPasteSupported
-  ? "Copied-image paste: supported. Try Paste or Ctrl-V / Ctrl-Shift-V."
+  ? `Copied-image paste: supported. Try Paste or ${shortcuts}.`
   : "Copied-image paste: unsupported; image file-path paste is still available";
 capability.style.color = richPasteSupported ? "#86efac" : "#fbbf24";
 

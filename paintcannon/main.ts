@@ -1,3 +1,4 @@
+import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { registry } from "antipattern";
 import { PaintCannon as NativePaintCannonClass } from "#paintcannon-native";
@@ -2059,14 +2060,16 @@ export class PaintCannon {
       this.stopped ||
       event.type !== "keydown" ||
       event.code !== "KeyV" ||
-      !event.ctrlKey ||
       event.altKey ||
-      event.metaKey ||
       event.repeat ||
       event.defaultPrevented
     ) {
       return false;
     }
+    const ctrlPaste = event.ctrlKey && !event.metaKey;
+    const commandPaste =
+      event.metaKey && !event.ctrlKey && !event.shiftKey && os.platform() === "darwin";
+    if (!ctrlPaste && !commandPaste) return false;
     if (this.clipboardEventListeners.size > 0) return true;
     for (let node = event.target; node; node = this.parents.get(node.id)) {
       if (this.elementEventListeners.get(node.id)?.paste?.size) return true;

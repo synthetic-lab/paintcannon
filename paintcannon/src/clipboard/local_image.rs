@@ -1,4 +1,4 @@
-//! Image-only fallback for a forwarded Ctrl-V or Ctrl-Shift-V. All platform
+//! Image-only fallback for a forwarded paste shortcut. All clipboard backend
 //! detection, process I/O and validation run on the native task worker.
 use std::path::PathBuf;
 use std::process::Command;

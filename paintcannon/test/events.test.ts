@@ -694,6 +694,37 @@ describe("core paste events", () => {
     }
   });
 
+  it.each(["darwin", "linux"] as const)("handles Command-V only on macOS (%s)", async platform => {
+    const { paintCannon, mockNative } = createPaintTree();
+    const platformSpy = vi.spyOn(os, "platform").mockReturnValue(platform);
+    const read = vi.spyOn(mockNative, "readLocalPasteImage").mockResolvedValue({
+      mimeType: "image/png",
+      data: Buffer.from([1, 2, 3]),
+    });
+    const paste = vi.fn();
+    paintCannon.addEventListener("paste", paste);
+    try {
+      mockNative.events.push(
+        keyboardInput(keyDown("v", { metaKey: true, ctrlKey: true })),
+        keyboardInput(keyDown("v", { metaKey: true, altKey: true })),
+        keyboardInput(keyDown("V", { metaKey: true, shiftKey: true })),
+      );
+      notifyNativeEvents(paintCannon);
+      expect(read).not.toHaveBeenCalled();
+      mockNative.events.push(keyboardInput(keyDown("v", { metaKey: true })));
+      notifyNativeEvents(paintCannon);
+      if (platform === "darwin") {
+        expect(read).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(paste).toHaveBeenCalledOnce());
+      } else {
+        expect(read).not.toHaveBeenCalled();
+      }
+    } finally {
+      platformSpy.mockRestore();
+      paintCannon.stop();
+    }
+  });
+
   it("does not request a clipboard read on unrelated, repeated or canceled input", () => {
     const { paintCannon, mockNative } = createPaintTree();
     const read = vi.spyOn(mockNative, "readLocalPasteImage");
