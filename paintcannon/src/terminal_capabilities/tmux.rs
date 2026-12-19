@@ -9,7 +9,13 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PROGRAM_VARS: [&str; 2] = ["TERM_PROGRAM", "TERM_PROGRAM_VERSION"];
+const PROGRAM_VARS: [&str; 3] = ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "HC_TERMINAL_ID"];
+
+fn client_vars() -> impl Iterator<Item = &'static str> {
+    PROGRAM_VARS
+        .into_iter()
+        .chain(MARKERS.iter().map(|marker| marker.name))
+}
 
 fn client_format() -> String {
     // W/P loops include linked windows: every client whose session contains this
@@ -17,10 +23,7 @@ fn client_format() -> String {
     let mut format =
         "#{client_control_mode}\t#{W:#{P:#{pane_id} }}\t#{client_termname}\t#{client_termtype}"
             .to_string();
-    for name in PROGRAM_VARS
-        .into_iter()
-        .chain(MARKERS.iter().map(|marker| marker.name))
-    {
+    for name in client_vars() {
         // I/e reads the attached client's environment (added after tmux 3.7), unlike a bare
         // #{TERM_PROGRAM}, which reads the stale session/global environment.
         // Older tmux leaves these fields empty; client_termname and client_termtype
@@ -49,10 +52,9 @@ fn parse_clients(
     mut uses_ssh: impl FnMut(u32) -> Option<bool>,
 ) -> Option<Vec<Capabilities>> {
     let mut clients = Vec::new();
-    let markers_start = 4 + PROGRAM_VARS.len();
-    let features_index = markers_start + MARKERS.len();
+    let features_index = 4 + PROGRAM_VARS.len() + MARKERS.len();
     for line in output.lines() {
-        let fields: Vec<_> = line.split('\t').collect();
+        let mut fields: Vec<_> = line.split('\t').collect();
         if fields.len() != features_index + 2
             || fields
                 .iter()
@@ -66,26 +68,14 @@ fn parse_clients(
         // XTVERSION examples: "ghostty 1.4.0", "kitty(0.44.1)".
         // https://github.com/tmux/tmux/blob/3.7/tty-keys.c#L1607-L1669
         let (name, version) = fields[3].split_once([' ', '(']).unwrap_or((fields[3], ""));
-        let program = if fields[4].is_empty() {
-            name
-        } else {
-            fields[4]
-        };
-        let version = if program.eq_ignore_ascii_case(name) && !version.is_empty() {
-            version.trim_end_matches(')')
-        } else {
-            fields[5]
-        };
-        let mut pairs = vec![
-            ("TERM", fields[2]),
-            ("TERM_PROGRAM", program),
-            ("TERM_PROGRAM_VERSION", version),
-        ];
-        let client_environment = MARKERS
-            .iter()
-            .map(|marker| marker.name)
-            .zip(fields[markers_start..features_index].iter().copied());
-        pairs.extend(client_environment);
+        if fields[4].is_empty() {
+            fields[4] = name;
+        }
+        if fields[4].eq_ignore_ascii_case(name) && !version.is_empty() {
+            fields[5] = version.trim_end_matches(')');
+        }
+        let mut pairs = vec![("TERM", fields[2])];
+        pairs.extend(client_vars().zip(fields[4..features_index].iter().copied()));
         // tmux only tells us which clients to check for SSH. Local clients use
         // the host OS; neither TERM nor a terminal version report identifies it.
         let pid = fields[features_index + 1].parse().ok()?;
@@ -169,10 +159,7 @@ mod tests {
 
     fn client_with_environment(panes: &str, term: &str, environment: &[(&str, &str)]) -> String {
         let mut fields = vec!["0", panes, term, ""];
-        for name in PROGRAM_VARS
-            .into_iter()
-            .chain(MARKERS.iter().map(|marker| marker.name))
-        {
+        for name in client_vars() {
             fields.push(
                 environment
                     .iter()
@@ -183,6 +170,24 @@ mod tests {
         fields.push("hyperlinks");
         fields.push("42");
         fields.join("\t") + "\n"
+    }
+
+    #[test]
+    fn herdr_desktop_is_identified_from_the_live_client() {
+        let output = client_with_environment(
+            "%1 ",
+            "xterm-256color",
+            &[("TERM_PROGRAM", "ghostty"), ("HC_TERMINAL_ID", "t14")],
+        );
+        let clients = parse_clients(&output, "%1").unwrap();
+        let client = clients[0];
+        assert!(client.nerd_font);
+        assert!(!client.symbols_for_legacy_computing);
+        assert!(!client.kitty_clipboard_protocol);
+        assert_eq!(
+            client.notifications,
+            super::super::NotificationProtocols::NONE
+        );
     }
 
     #[test]
@@ -511,14 +516,15 @@ mod tests {
     fn client_format_queries_shared_markers_in_parser_order() {
         let format = client_format();
         let fields: Vec<_> = format.split('\t').collect();
-        assert_eq!(fields.len(), 8 + MARKERS.len());
+        assert_eq!(fields.len(), 9 + MARKERS.len());
         assert_eq!(fields[4], "#{I/e:TERM_PROGRAM}");
         assert_eq!(fields[5], "#{I/e:TERM_PROGRAM_VERSION}");
+        assert_eq!(fields[6], "#{I/e:HC_TERMINAL_ID}");
         for (index, marker) in MARKERS.iter().enumerate() {
-            assert_eq!(fields[6 + index], format!("#{{I/e:{}}}", marker.name));
+            assert_eq!(fields[7 + index], format!("#{{I/e:{}}}", marker.name));
         }
-        assert_eq!(fields[6 + MARKERS.len()], "#{client_termfeatures}");
-        assert_eq!(fields[7 + MARKERS.len()], "#{client_pid}");
+        assert_eq!(fields[7 + MARKERS.len()], "#{client_termfeatures}");
+        assert_eq!(fields[8 + MARKERS.len()], "#{client_pid}");
     }
 
     #[test]

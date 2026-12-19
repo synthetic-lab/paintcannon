@@ -35,6 +35,40 @@ pub(super) struct Terminal {
     pub(super) capabilities: TerminalCapabilities,
 }
 
+// Herdr Desktop uses Herdr Core's Ghostty identity, not the separate Herdr
+// TUI's TERM_PROGRAM=herdr. It has no unique TERM or TERM_PROGRAM alias.
+// https://github.com/herdrdev/herdr-core/blob/v0.1.23/crates/herdr-core/src/api/run.rs#L216-L267
+pub(super) const HERDR_DESKTOP: TerminalCapabilities = TerminalCapabilities {
+    // OSC 52 writes are enabled by default.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/settings.rs#L1302-L1307
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/vt.rs#L3241-L3275
+    osc52: true,
+    // Core 0.1.23 reports mode 5522 as unrecognized. Image paste uses paths.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/terminal.rs#L988-L1025
+    kitty_clipboard_protocol: None,
+    // No desktop notification handler in the GUI's libghostty integration.
+    // OSC 9/777 did not deliver; the OSC 99 query got no reply.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/vt.rs#L755-L778
+    notifications: NotificationProtocols::NONE,
+    // The GUI handles links before mouse reporting and explicitly excludes Shift.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/terminal.rs#L1858-L1861
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/terminal.rs#L3364
+    osc8: HyperlinkSupport::PlatformSpecific {
+        macos: "Cmd-Click to open",
+        linux: "Ctrl-Click to open",
+        unknown: "Ctrl-Click to open (Cmd-Click on macOS)",
+    },
+    // Kitty graphics uses APC framing; unknown APCs leave the cursor unchanged.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/vt.rs#L772
+    supports_apc: true,
+    // Bundled Symbols Nerd Font fallback.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/settings.rs#L1064-L1067
+    nerd_font: true,
+    // The GUI draws Powerline sprites, but U+1FBxx corners depend on installed fonts.
+    // https://github.com/herdrdev/herdr-app/blob/v0.1.21/src/sprites.rs#L165-L170
+    symbols_for_legacy_computing: false,
+};
+
 const TERMINALS: &[Terminal] = &[
     Terminal {
         // https://www.superlogical.com/rex/changelog
