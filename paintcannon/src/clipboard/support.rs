@@ -51,7 +51,7 @@ impl Task for RichPasteSupport {
         Ok(self
             .support
             .as_ref()
-            .is_some_and(|support| support.wait(QUERY_TIMEOUT)))
+            .is_some_and(|support| super::local_image::available() || support.wait(QUERY_TIMEOUT)))
     }
 
     fn resolve(&mut self, _env: Env, output: bool) -> Result<bool> {

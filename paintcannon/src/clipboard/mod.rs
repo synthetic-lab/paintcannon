@@ -1,10 +1,11 @@
-//! Rich clipboard reads are only initiated by a user's terminal paste event.
-//! No clipboard polling, arbitrary reads, or terminal-name heuristics.
+//! Only a paste event or a forwarded paste shortcut initiates a clipboard read.
 pub(crate) mod local;
+mod local_image;
 pub(crate) mod protocol;
 mod support;
 mod tmux;
 
+pub(crate) use local_image::LocalPasteImage;
 pub(crate) use support::{RichPasteSupport, Support};
 
 #[cfg(test)]

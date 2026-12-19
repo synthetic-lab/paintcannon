@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use crate::clipboard::RichPasteSupport;
+use crate::clipboard::{LocalPasteImage, RichPasteSupport};
 use crate::glyph_detection::{HasNerdFontSet, HasSymbolsForLegacyComputing, NerdFontSet};
 use crossbeam_channel::{bounded, Sender};
 use napi::bindgen_prelude::Function;
@@ -148,6 +148,17 @@ impl PaintCannon {
         self.send(EngineCommand::ProgramStatus(ProgramStatus::clear(
             id.as_deref(),
         )?))
+    }
+
+    #[napi]
+    pub fn read_local_paste_image(&self) -> napi::bindgen_prelude::AsyncTask<LocalPasteImage> {
+        napi::bindgen_prelude::AsyncTask::new(LocalPasteImage {
+            mode: self
+                .input
+                .as_ref()
+                .filter(|input| input.is_captured() && input.has_focus())
+                .map(|input| Arc::clone(&input.clipboard_mode)),
+        })
     }
 
     #[napi]

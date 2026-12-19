@@ -718,6 +718,7 @@ export class PaintCannon {
     keyup: new Set(),
   };
   private readonly clipboardEventListeners = new Set<ClipboardEventListener>();
+  private awaitingPasteImage = false;
   private readonly clipboardWriteEventListeners = new Set<ClipboardWriteEventListener>();
   private readonly focusEventListeners: Record<
     PaintCannonFocusEventType,
@@ -958,7 +959,7 @@ export class PaintCannon {
     return this.binding.kittyKeyboardEnabled;
   }
 
-  /** Whether terminal paste events can provide image bytes without a backing file. */
+  /** Whether Kitty paste or a local image clipboard helper is available. */
   supportsRichPaste(): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
     return this.binding.supportsRichPaste();
@@ -1868,12 +1869,14 @@ export class PaintCannon {
   }
 
   private handleNativeEventNotification(): void {
-    if (this.stopped) {
+    if (this.stopped || this.awaitingPasteImage) {
       return;
     }
+    this.dispatchNativeEvents(this.binding.drainEvents());
+  }
 
-    const events: NativeQueuedEvent[] = this.binding.drainEvents();
-    for (const nativeEvent of events) {
+  private dispatchNativeEvents(events: NativeQueuedEvent[]): void {
+    for (const [index, nativeEvent] of events.entries()) {
       switch (nativeEvent.kind) {
         case "notification": {
           if (nativeEvent.notification === undefined)
@@ -1887,6 +1890,10 @@ export class PaintCannon {
           const event = new PaintKeyboardEvent(input, this.keyboardEventTarget());
           if (!this.handleDefaultControlEvent(event)) {
             this.dispatchKeyboardInputEvent(event);
+            if (this.shouldPasteImage(event)) {
+              this.pasteLocalImage(event.target, events.slice(index + 1));
+              return;
+            }
           }
           break;
         }
@@ -2045,6 +2052,42 @@ export class PaintCannon {
     ) {
       this.dispatchChangeEvent(changedInput);
     }
+  }
+
+  private shouldPasteImage(event: KeyboardEvent): boolean {
+    if (
+      this.stopped ||
+      event.type !== "keydown" ||
+      event.code !== "KeyV" ||
+      !event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.repeat ||
+      event.defaultPrevented
+    ) {
+      return false;
+    }
+    if (this.clipboardEventListeners.size > 0) return true;
+    for (let node = event.target; node; node = this.parents.get(node.id)) {
+      if (this.elementEventListeners.get(node.id)?.paste?.size) return true;
+    }
+    return false;
+  }
+
+  private async pasteLocalImage(target: PaintElement | undefined, remaining: NativeQueuedEvent[]) {
+    // Keep later input in order, including events arriving during the native read.
+    this.awaitingPasteImage = true;
+    const image = await this.binding.readLocalPasteImage().catch(() => null);
+    this.awaitingPasteImage = false;
+    if (this.stopped) return;
+    if (image && target === this.keyboardEventTarget()) {
+      this.dispatchPasteInputEvent(
+        new PaintClipboardEvent("", target, filesFromClipboardImage(image)),
+      );
+    }
+    if (this.stopped) return;
+    this.dispatchNativeEvents(remaining);
+    this.handleNativeEventNotification();
   }
 
   private dispatchPasteInputEvent(event: PaintClipboardEvent): void {

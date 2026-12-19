@@ -1,8 +1,7 @@
 //! Local fallback only: never run these on behalf of a remote SSH client.
 use super::NotificationOptions;
-use crate::subprocess::command_output_with_timeout;
+use crate::subprocess::{command_output_with_timeout, executable};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -24,15 +23,6 @@ pub(super) fn detect() -> Option<Backend> {
     } else {
         None
     }
-}
-
-fn executable(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|path| path.join(name))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
 }
 
 fn command(backend: &Backend, options: &NotificationOptions, previous: Option<u32>) -> Command {

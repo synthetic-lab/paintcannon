@@ -653,6 +653,90 @@ describe("textarea cursor APIs", () => {
 });
 
 describe("core paste events", () => {
+  it.each([
+    ["image/png", "clipboard.png", false],
+    ["image/jpeg", "clipboard.jpg", true],
+    ["image/webp", "clipboard.webp", false],
+    ["image/gif", "clipboard.gif", true],
+  ] as const)("orders Ctrl-V %s paste before later input", async (mimeType, name, shiftKey) => {
+    const { paintCannon, mockNative, root } = createPaintTree();
+    const input = paintCannon.createElement("input");
+    root.appendChild(input);
+    input.focus();
+    const events: string[] = [];
+    const image = { mimeType, data: Buffer.from([1, 2, 3]) };
+    let pastedBytes: Promise<Uint8Array> | undefined;
+    const read = vi.spyOn(mockNative, "readLocalPasteImage").mockResolvedValue(image);
+    input.addEventListener("keydown", event => events.push(event.code));
+    root.addEventListener("paste", event => {
+      expect(event.target).toBe(input);
+      expect(event.clipboardData.getData("text/plain")).toBe("");
+      const file = event.clipboardData.files[0]!;
+      expect(file.type).toBe(mimeType);
+      pastedBytes = file.bytes();
+      events.push(file.name);
+    });
+    try {
+      mockNative.events.push(
+        keyboardInput(keyDown(shiftKey ? "V" : "v", { ctrlKey: true, shiftKey })),
+        keyboardInput(keyDown("b")),
+      );
+      notifyNativeEvents(paintCannon);
+      mockNative.events.push(keyboardInput(keyDown("c")));
+      notifyNativeEvents(paintCannon);
+      expect(events).toEqual(["KeyV"]);
+      await vi.waitFor(() => expect(events).toEqual(["KeyV", name, "KeyB", "KeyC"]));
+      expect(await pastedBytes).toEqual(Uint8Array.from(image.data));
+      expect(read).toHaveBeenCalledOnce();
+      expect(input.value).toBe("bc");
+    } finally {
+      paintCannon.stop();
+    }
+  });
+
+  it("does not request a clipboard read on unrelated, repeated or canceled input", () => {
+    const { paintCannon, mockNative } = createPaintTree();
+    const read = vi.spyOn(mockNative, "readLocalPasteImage");
+    const ctrlV = keyboardInput(keyDown("v", { ctrlKey: true }));
+    mockNative.events.push(ctrlV);
+    notifyNativeEvents(paintCannon); // No paste listener.
+    paintCannon.addEventListener("paste", vi.fn());
+    mockNative.events.push(
+      keyboardInput(keyDown("v")),
+      keyboardInput(keyDown("v", { ctrlKey: true, repeat: true })),
+      keyboardInput(keyDown("v", { ctrlKey: true, type: "keyup" })),
+      keyboardInput(keyDown("v", { ctrlKey: true, altKey: true })),
+      keyboardInput(keyDown("v", { ctrlKey: true, metaKey: true })),
+      pasteInput("text"),
+      pasteInput(""),
+    );
+    notifyNativeEvents(paintCannon);
+    paintCannon.addEventListener("keydown", event => event.preventDefault());
+    mockNative.events.push(ctrlV);
+    notifyNativeEvents(paintCannon);
+    paintCannon.stop();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty", "failed"])("continues dispatch after an %s clipboard read", async result => {
+    const { paintCannon, mockNative } = createPaintTree();
+    const read = vi.spyOn(mockNative, "readLocalPasteImage");
+    if (result === "failed") read.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    const paste = vi.fn();
+    const keys: string[] = [];
+    paintCannon.addEventListener("keydown", event => keys.push(event.code));
+    paintCannon.addEventListener("paste", paste);
+    mockNative.events.push(
+      keyboardInput(keyDown("v", { ctrlKey: true })),
+      keyboardInput(keyDown("b")),
+    );
+    notifyNativeEvents(paintCannon);
+    await vi.waitFor(() => expect(keys).toEqual(["KeyV", "KeyB"]));
+    paintCannon.stop();
+    expect(read).toHaveBeenCalledOnce();
+    expect(paste).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("reports native rich-paste support: %s", async supported => {
     const { paintCannon, mockNative } = createPaintTree();
     mockNative.richPasteSupported = supported;

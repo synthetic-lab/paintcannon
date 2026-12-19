@@ -27,7 +27,7 @@ title.style.color = "#7dd3fc";
 title.appendChild(pc.createTextNode("Image clipboard"));
 
 const input = pc.createElement("input");
-input.placeholder = "PNG image";
+input.placeholder = "PNG, JPEG, WebP or GIF";
 input.style.width = "80%";
 input.style.height = 3;
 input.style.padding = "0px 1px";
@@ -54,7 +54,7 @@ images.style.flexGrow = 1;
 images.style.overflow = "hidden";
 
 root.appendChild(title);
-const capabilityText = pc.createTextNode("Copied-image paste: checking terminal support...");
+const capabilityText = pc.createTextNode("Copied-image paste: checking support...");
 const capability = pc.createElement("div");
 capability.appendChild(capabilityText);
 root.appendChild(capability);
@@ -100,34 +100,28 @@ tick();
 
 const richPasteSupported = await pc.supportsRichPaste();
 capabilityText.nodeValue = richPasteSupported
-  ? "Copied-image paste: supported"
-  : "Copied-image paste: unsupported; PNG file-path paste is still available";
+  ? "Copied-image paste: supported. Try Paste or Ctrl-V / Ctrl-Shift-V."
+  : "Copied-image paste: unsupported; image file-path paste is still available";
 capability.style.color = richPasteSupported ? "#86efac" : "#fbbf24";
 
 async function renderPastedImages(files: PaintFile[]): Promise<void> {
-  const unsupported = files.filter(file => file.type !== "image/png");
-  if (unsupported.length > 0) {
-    throw new Error(
-      `PaintCannon's image renderer currently supports PNG; got ${unsupported.map(file => file.type).join(", ")}`,
-    );
-  }
-
   const generation = ++pasteGeneration;
+  const previews = files.filter(file => file.type === "image/png");
   const sources = await Promise.all(
-    files.map(async (file, index) => {
+    previews.map(async (file, index) => {
       const filePath = path.join(
         os.tmpdir(),
         `paintcannon-paste-image-${process.pid}-${generation}-${index}.png`,
       );
       await fs.writeFile(filePath, await file.bytes());
       temporaryFiles.add(filePath);
-      return { file, filePath };
+      return filePath;
     }),
   );
 
   if (generation !== pasteGeneration) {
-    for (const source of sources) {
-      removeTemporaryFile(source.filePath);
+    for (const filePath of sources) {
+      removeTemporaryFile(filePath);
     }
     return;
   }
@@ -136,7 +130,7 @@ async function renderPastedImages(files: PaintFile[]): Promise<void> {
     for (const image of renderedImages) {
       image.destroy();
     }
-    renderedImages = sources.map(({ filePath }) => {
+    renderedImages = sources.map(filePath => {
       const image = pc.createElement("img");
       image.src = filePath;
       image.style.width = 28;
@@ -149,7 +143,8 @@ async function renderPastedImages(files: PaintFile[]): Promise<void> {
 
   input.value = "";
   status.style.color = "#86efac";
-  statusText.nodeValue = `Rendered ${sources.length} PNG${sources.length === 1 ? "" : "s"}: ${sources.map(({ file }) => file.name).join(", ")}`;
+  const received = files.map(file => `${file.name} (${file.type}, ${file.size} bytes)`).join(", ");
+  statusText.nodeValue = `Pasted ${received}${previews.length < files.length ? ". Preview available for PNG only." : ""}`;
 }
 
 function cleanupTemporaryFiles(): void {
