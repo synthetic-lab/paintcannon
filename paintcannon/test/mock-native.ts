@@ -74,6 +74,9 @@ export class MockNativePaintCannon implements NativePaintCannon {
   async supportsRichPaste(): Promise<boolean> {
     return this.richPasteSupported;
   }
+  async readLocalPasteImage(): Promise<NonNullable<NativeEvent["pasteImage"]> | null> {
+    return null;
+  }
   notificationsSupported = true;
   notificationsCanClose = false;
   async notificationSupportsClose(): Promise<boolean> {

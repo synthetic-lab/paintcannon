@@ -1,13 +1,32 @@
 //! Capture command output without blocking on full pipes or leaking reader threads.
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+pub(crate) fn executable(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|path| path.join(name))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
 pub(crate) fn command_output_with_timeout(
+    command: Command,
+    timeout: Duration,
+) -> io::Result<Option<Output>> {
+    command_output_with_limit(command, timeout, usize::MAX)
+}
+
+pub(crate) fn command_output_with_limit(
     mut command: Command,
     timeout: Duration,
+    max_bytes: usize,
 ) -> io::Result<Option<Output>> {
     let deadline = Instant::now() + timeout;
     let mut child = command
@@ -16,7 +35,7 @@ pub(crate) fn command_output_with_timeout(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
-    let result = collect_output(&mut child, deadline);
+    let result = collect_output(&mut child, deadline, max_bytes);
     finish_or_reap(&mut child, result)
 }
 
@@ -100,7 +119,11 @@ fn send_input(
     }
 }
 
-fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Output>> {
+fn collect_output(
+    child: &mut Child,
+    deadline: Instant,
+    max_bytes: usize,
+) -> io::Result<Option<Output>> {
     let mut stdout = child
         .stdout
         .take()
@@ -169,6 +192,9 @@ fn collect_output(child: &mut Child, deadline: Instant) -> io::Result<Option<Out
         if !err_eof {
             err_eof = read_chunk(&mut stderr, &mut err)?;
         }
+        if out.len() + err.len() > max_bytes {
+            return Ok(None);
+        }
     }
 }
 
@@ -224,6 +250,17 @@ mod tests {
             command_with_input_timeout(command, &[b'x'; 262144], Duration::from_millis(100))
                 .unwrap();
         assert!(status.is_none());
+    }
+
+    #[test]
+    fn oversized_output_is_rejected_instead_of_returning_a_truncated_image() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '%100000s' x"]);
+        assert!(
+            command_output_with_limit(command, Duration::from_secs(1), 1024)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

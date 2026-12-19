@@ -124,7 +124,7 @@ impl Environment {
         self
     }
 
-    fn client_platform(&self) -> ClientPlatform {
+    pub(crate) fn client_platform(&self) -> ClientPlatform {
         // SSH exposes the server OS, not the terminal's OS. Locale spellings
         // cannot establish that identity, either. Apply this per live tmux client.
         if ssh::from_environment(|key| self.values.get(key).map(String::as_bytes)) {
